@@ -1364,4 +1364,21 @@
     <string name="patch_sample_all">Sample All Layers</string>
     <string name="patch_sample_all_hint">Takes pixels from all visible layers and puts the result in this layer (you can work on an empty layer).</string>
     <string name="patch_source_outside">Part of the source is beyond the picture\'s edge: its edge pixels were repeated there.</string>
+    <string name="heal_type">Type</string>
+    <string name="heal_type_content_aware">Content-Aware</string>
+    <string name="heal_type_proximity">Proximity Match</string>
+    <string name="heal_type_texture">Create Texture</string>
+    <string name="heal_type_content_aware_hint">Rebuilds the area from what surrounds it: best for larger spots, wires and lines.</string>
+    <string name="heal_type_proximity_hint">Copies texture from the best clean area next to it; long strokes heal part by part.</string>
+    <string name="heal_type_texture_hint">Smooth colour from the surroundings with the area\'s own fine grain: skin, sky, film grain.</string>
+    <string name="heal_mode">Mode</string>
+    <string name="heal_mode_normal">Normal</string>
+    <string name="heal_mode_replace">Replace</string>
+    <string name="heal_mode_multiply">Multiply</string>
+    <string name="heal_mode_screen">Screen</string>
+    <string name="heal_mode_darken">Darken</string>
+    <string name="heal_mode_lighten">Lighten</string>
+    <string name="heal_mode_color">Color</string>
+    <string name="heal_mode_luminosity">Luminosity</string>
+    <string name="heal_hardness">Brush hardness</string>
 </resources>

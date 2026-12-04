@@ -55,7 +55,21 @@ data class RetouchBrush(
     val brushSmoothing: Float = 0.3f,
     val brushTip: BrushTip = BrushTip.ROUND,
     /** Patch tool options. */
-    val patch: PatchOptions = PatchOptions()
+    val patch: PatchOptions = PatchOptions(),
+    /** Spot Healing options. */
+    val heal: HealOptions = HealOptions()
+)
+
+enum class HealType { CONTENT_AWARE, PROXIMITY, CREATE_TEXTURE }
+enum class HealBlend { NORMAL, REPLACE, MULTIPLY, SCREEN, DARKEN, LIGHTEN, COLOR, LUMINOSITY }
+
+/** Spot Healing options (Photoshop's options bar). */
+data class HealOptions(
+    val type: HealType = HealType.CONTENT_AWARE,
+    val mode: HealBlend = HealBlend.NORMAL,
+    /** Brush edge, 0 (soft) .. 1 (hard). */
+    val hardness: Float = 0.6f,
+    val sampleAllLayers: Boolean = false
 )
 
 /** Patch tool options (Photoshop): Normal (Source / Destination, Transparent, Diffusion) or Content-Aware. */
@@ -717,15 +731,21 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
 
     /**
      * Photoshop's Spot Healing Brush: the area painted along [pts] (x0, y0, x1, y1, ... local
-     * pixels) with radius [r] is replaced by texture from the best-matching clean area around it
-     * (chosen automatically), its colour blended in seamlessly (see [patch]). Returns the changed
-     * area, or null.
+     * pixels) with radius [r] is healed by [opts]'s type:
+     * - Content-Aware: synthesised from the surroundings (best for larger spots and lines);
+     * - Proximity Match: texture from the best-matching clean area next to it, per part of a long
+     *   stroke, colour blended seamlessly;
+     * - Create Texture: the surroundings' colours with the area's own fine grain, blemish removed.
+     * Then blended with the mode (Normal, Replace, Multiply, …). [ref] is read instead of the
+     * layer (Sample All Layers). Returns the changed area, or null.
      */
-    fun heal(pts: FloatArray, r: Float, selection: ByteArray? = null, selectionStride: Int = width): Rect? {
+    fun heal(
+        pts: FloatArray, r: Float, selection: ByteArray? = null, selectionStride: Int = width,
+        opts: HealOptions = HealOptions(type = HealType.PROXIMITY), ref: IntArray? = null
+    ): Rect? {
         if (pts.size < 2) return null
         val rad = r.coerceAtLeast(1.5f)
-        // Painted area (soft edge), dabs every third of the radius along the path.
-        var l = width; var t = height; var rr = -1; var b = -1
+        // Dabs every third of the radius along the path.
         val dabs = ArrayList<Float>()
         var i = 0
         while (i + 1 < pts.size) {
@@ -739,7 +759,12 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
             }
             i += 2
         }
-        val outer = rad * 1.15f
+        // Brush edge: Replace keeps a hard edge (grain kept up to it), otherwise by hardness.
+        val hard = opts.mode == HealBlend.REPLACE
+        val h = opts.hardness.coerceIn(0f, 1f)
+        val inner = if (hard) rad else rad * (0.55f + 0.4f * h)
+        val outer = if (hard) rad + 1f else rad * (1.3f - 0.18f * h)
+        var l = width; var t = height; var rr = -1; var b = -1
         var k = 0
         while (k < dabs.size) {
             l = min(l, (dabs[k] - outer).toInt()); rr = max(rr, (dabs[k] + outer).toInt() + 1)
@@ -749,40 +774,192 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
         l = max(0, l); t = max(0, t); rr = min(width - 1, rr); b = min(height - 1, b)
         if (l > rr || t > b) return null
         val bw = rr - l + 1; val bh = b - t + 1
-        val m = ByteArray(bw * bh)
-        k = 0
-        while (k < dabs.size) {
-            val cx = dabs[k]; val cy = dabs[k + 1]
-            val x0 = max(l, (cx - outer).toInt()); val x1 = min(rr, (cx + outer).toInt() + 1)
-            val y0 = max(t, (cy - outer).toInt()); val y1 = min(b, (cy + outer).toInt() + 1)
-            for (y in y0..y1) for (x in x0..x1) {
-                val dx = x + 0.5f - cx; val dy = y + 0.5f - cy
-                val d = sqrt(dx * dx + dy * dy)
-                val v = when { d <= rad * 0.85f -> 255; d >= outer -> 0; else -> (255 * (outer - d) / (outer - rad * 0.85f)).toInt() }
-                val j = (y - t) * bw + (x - l)
-                if (v > (m[j].toInt() and 255)) m[j] = v.toByte()
+        fun dabMask(from: Int, to: Int): ByteArray {
+            val m = ByteArray(bw * bh)
+            var q = from
+            while (q < to) {
+                val cx = dabs[q]; val cy = dabs[q + 1]
+                val x0 = max(l, (cx - outer).toInt()); val x1 = min(rr, (cx + outer).toInt() + 1)
+                val y0 = max(t, (cy - outer).toInt()); val y1 = min(b, (cy + outer).toInt() + 1)
+                for (y in y0..y1) for (x in x0..x1) {
+                    val dx = x + 0.5f - cx; val dy = y + 0.5f - cy
+                    val d = sqrt(dx * dx + dy * dy)
+                    val v = when { d <= inner -> 255; d >= outer -> 0; else -> (255 * (outer - d) / (outer - inner)).toInt() }
+                    val j = (y - t) * bw + (x - l)
+                    if (v > (m[j].toInt() and 255)) m[j] = v.toByte()
+                }
+                q += 2
             }
-            k += 2
-        }
-        // Only inside the selection (softly at its edge).
-        if (selection != null) {
-            var anyLeft = false
-            for (y in 0 until bh) for (x in 0 until bw) {
+            // Only inside the selection (softly at its edge).
+            if (selection != null) for (y in 0 until bh) for (x in 0 until bw) {
                 val j = y * bw + x
                 val v = m[j].toInt() and 255
                 if (v == 0) continue
-                val sv = selection[(y + t) * selectionStride + x + l].toInt() and 255
-                val nv = v * sv / 255
-                m[j] = nv.toByte()
-                if (nv > 8) anyLeft = true
+                m[j] = (v * (selection[(y + t) * selectionStride + x + l].toInt() and 255) / 255).toByte()
             }
-            if (!anyLeft) return null
+            return m
         }
-        val off = bestSource(m, l, t, bw, bh, rad) ?: return null
-        // patch() works on a full-image mask: build it only inside the box.
-        val full = ByteArray(width * height)
-        for (y in 0 until bh) System.arraycopy(m, y * bw, full, (y + t) * width + l, bw)
-        return patch(full, width, off.first, off.second, Rect(l, t, rr + 1, b + 1), PatchOptions(diffusion = 1))
+        val m = dabMask(0, dabs.size)
+        if (m.none { (it.toInt() and 255) > 8 }) return null
+        // Original pixels, for the blend modes.
+        val orig = IntArray(bw * bh)
+        for (y in 0 until bh) System.arraycopy(pix, (y + t) * width + l, orig, y * bw, bw)
+        val src = ref ?: pix
+
+        val changed: Rect? = when (opts.type) {
+            HealType.CONTENT_AWARE -> contentAwareHeal(m, l, t, bw, bh, rad, ref)
+            HealType.CREATE_TEXTURE -> createTexture(m, l, t, bw, bh, rad, ref)
+            HealType.PROXIMITY -> {
+                // Long strokes heal part by part, each from its own best source (a line crosses
+                // different surroundings along its length).
+                val chunkLen = rad * 5f
+                val parts = ArrayList<Pair<Int, Int>>()
+                var start = 0; var len = 0f; var q = 2
+                while (q < dabs.size) {
+                    len += sqrt((dabs[q] - dabs[q - 2]).let { it * it } + (dabs[q + 1] - dabs[q - 1]).let { it * it })
+                    if (len >= chunkLen) { parts.add(start to q + 2); start = max(0, q - 2); len = 0f }
+                    q += 2
+                }
+                if (start < dabs.size) parts.add(start to dabs.size)
+                val full = ByteArray(width * height)
+                var any: Rect? = null
+                for ((from, to) in parts) {
+                    val pm = if (parts.size == 1) m else dabMask(from, to)
+                    // The part's own bounds: the source is searched at distances of its own size.
+                    var px0 = bw; var py0 = bh; var px1 = -1; var py1 = -1
+                    for (y in 0 until bh) for (x in 0 until bw) if ((pm[y * bw + x].toInt() and 255) > 8) {
+                        if (x < px0) px0 = x; if (x > px1) px1 = x; if (y < py0) py0 = y; if (y > py1) py1 = y
+                    }
+                    if (px1 < 0) continue
+                    val sw = px1 - px0 + 1; val sh = py1 - py0 + 1
+                    val sub = ByteArray(sw * sh)
+                    for (y in 0 until sh) System.arraycopy(pm, (y + py0) * bw + px0, sub, y * sw, sw)
+                    val off = bestSource(sub, l + px0, t + py0, sw, sh, rad, src) ?: continue
+                    for (y in 0 until bh) System.arraycopy(pm, y * bw, full, (y + t) * width + l, bw)
+                    patch(full, width, off.first, off.second, Rect(l, t, rr + 1, b + 1), PatchOptions(diffusion = 1), ref)
+                        ?.let { any = any?.apply { union(it) } ?: Rect(it) }
+                    for (y in 0 until bh) java.util.Arrays.fill(full, (y + t) * width + l, (y + t) * width + l + bw, 0)
+                }
+                any
+            }
+        }
+        if (changed == null) return null
+        if (opts.mode != HealBlend.NORMAL && opts.mode != HealBlend.REPLACE) {
+            for (y in 0 until bh) for (x in 0 until bw) {
+                val j = y * bw + x
+                if ((m[j].toInt() and 255) == 0) continue
+                val ii = (y + t) * width + x + l
+                pix[ii] = blendHeal(orig[j], pix[ii], opts.mode)
+            }
+        }
+        return Rect(l, t, rr + 1, b + 1).apply { union(changed) }
+    }
+
+    /** Content-Aware heal: the painted area is synthesised from texture around it. */
+    private fun contentAwareHeal(m: ByteArray, l: Int, t: Int, bw: Int, bh: Int, rad: Float, ref: IntArray?): Rect? {
+        val pad = max(24, (max(bw, bh) * 0.8f + rad * 3f).toInt())
+        val cl = max(0, l - pad); val ct = max(0, t - pad)
+        val cr = min(width - 1, l + bw - 1 + pad); val cb = min(height - 1, t + bh - 1 + pad)
+        val cw = cr - cl + 1; val ch = cb - ct + 1
+        val crop = IntArray(cw * ch); val mk = IntArray(cw * ch)
+        for (y in ct..cb) for (x in cl..cr) {
+            val i = y * width + x
+            crop[(y - ct) * cw + (x - cl)] = (ref?.get(i) ?: pix[i]) or 0xFF000000.toInt()
+        }
+        for (y in 0 until bh) for (x in 0 until bw) {
+            val v = m[y * bw + x].toInt() and 255
+            if (v > 0) mk[(y + t - ct) * cw + (x + l - cl)] = v shl 24
+        }
+        val sb = Bitmap.createBitmap(crop, cw, ch, Bitmap.Config.ARGB_8888)
+        val mb = Bitmap.createBitmap(mk, cw, ch, Bitmap.Config.ARGB_8888)
+        val filled = InpaintEngine.inpaint(sb, mb, smartEdgeSnap = false, seamlessBlend = true, featherPx = max(2, (rad * 0.2f).toInt()))
+        val res = IntArray(cw * ch)
+        filled.getPixels(res, 0, cw, 0, 0, cw, ch)
+        listOf(sb, mb, filled).forEach { if (!it.isRecycled) it.recycle() }
+        for (y in 0 until bh) for (x in 0 until bw) {
+            val w = (m[y * bw + x].toInt() and 255) / 255f
+            if (w <= 0f) continue
+            val i = (y + t) * width + x + l
+            val c = res[(y + t - ct) * cw + (x + l - cl)]
+            val a = if (ref != null) 0xFF000000.toInt() else pix[i] and 0xFF000000.toInt()
+            pix[i] = mix(pix[i], (c and 0x00FFFFFF) or a, w)
+        }
+        return Rect(l, t, l + bw, t + bh)
+    }
+
+    /**
+     * Create Texture: the colours come smoothly from the surroundings, and the area keeps its own
+     * fine grain (with the blemish's larger features taken out), so skin or film grain continues.
+     */
+    private fun createTexture(m: ByteArray, l: Int, t: Int, bw: Int, bh: Int, rad: Float, ref: IntArray?): Rect? {
+        val margin = max(3, (rad * 0.6f).toInt())
+        val gl = max(0, l - margin); val gt = max(0, t - margin)
+        val gr = min(width - 1, l + bw - 1 + margin); val gb = min(height - 1, t + bh - 1 + margin)
+        val w = gr - gl + 1; val h = gb - gt + 1
+        fun mv(x: Int, y: Int): Int { val mx = x - l; val my = y - t; return if (mx in 0 until bw && my in 0 until bh) m[my * bw + mx].toInt() and 255 else 0 }
+        fun base(i: Int) = ref?.get(i) ?: pix[i]
+        val cell = max(1, (max(w, h) + 159) / 160)
+        val gw = (w + cell - 1) / cell; val gh = (h + cell - 1) / cell
+        val known = BooleanArray(gw * gh)
+        val cr = FloatArray(gw * gh); val cg = FloatArray(gw * gh); val cb = FloatArray(gw * gh)
+        for (gy in 0 until gh) for (gx in 0 until gw) {
+            var inside = false; var ar = 0f; var ag = 0f; var ab = 0f; var n = 0
+            for (yy in gt + gy * cell until min(gb + 1, gt + (gy + 1) * cell)) for (xx in gl + gx * cell until min(gr + 1, gl + (gx + 1) * cell)) {
+                if (mv(xx, yy) > 4) inside = true
+                val c = base(yy * width + xx)
+                ar += (c shr 16) and 255; ag += (c shr 8) and 255; ab += c and 255; n++
+            }
+            val g = gy * gw + gx
+            if (!inside && n > 0) { known[g] = true; cr[g] = ar / n; cg[g] = ag / n; cb[g] = ab / n }
+        }
+        if (known.none { it }) return null
+        solveMembrane(known, arrayOf(cr, cg, cb), gw, gh)
+        // Fine grain of the area itself: high-pass, limited to the surroundings' own grain strength.
+        val chans = Array(3) { FloatArray(w * h) }
+        for (y in gt..gb) for (x in gl..gr) {
+            val c = base(y * width + x); val k = (y - gt) * w + (x - gl)
+            chans[0][k] = ((c shr 16) and 255).toFloat(); chans[1][k] = ((c shr 8) and 255).toFloat(); chans[2][k] = (c and 255).toFloat()
+        }
+        val sigma = max(1f, rad * 0.12f)
+        val hp = Array(3) { ci -> FloatArray(w * h).also { lp -> ArtFilters.blur(chans[ci], lp, w, h, sigma); for (q in lp.indices) lp[q] = chans[ci][q] - lp[q] } }
+        var ringVar = 0f; var ringN = 0
+        for (y in gt..gb) for (x in gl..gr) if (mv(x, y) == 0) { val k = (y - gt) * w + (x - gl); ringVar += hp[0][k] * hp[0][k] + hp[1][k] * hp[1][k] + hp[2][k] * hp[2][k]; ringN += 3 }
+        val lim = 1.5f * sqrt(if (ringN > 0) ringVar / ringN else 25f).coerceAtLeast(2f)
+        for (y in gt..gb) for (x in gl..gr) {
+            val wv = mv(x, y) / 255f
+            if (wv <= 0f) continue
+            val k = (y - gt) * w + (x - gl)
+            val fx = ((x - gl) / cell.toFloat() - 0.5f).coerceIn(0f, (gw - 1).toFloat())
+            val fy = ((y - gt) / cell.toFloat() - 0.5f).coerceIn(0f, (gh - 1).toFloat())
+            val x0 = fx.toInt(); val y0 = fy.toInt(); val x1 = min(x0 + 1, gw - 1); val y1 = min(y0 + 1, gh - 1)
+            val ax = fx - x0; val ay = fy - y0
+            fun bil(a: FloatArray) = (a[y0 * gw + x0] * (1 - ax) + a[y0 * gw + x1] * ax) * (1 - ay) + (a[y1 * gw + x0] * (1 - ax) + a[y1 * gw + x1] * ax) * ay
+            val i = y * width + x
+            val a = if (ref != null) 255 else pix[i] ushr 24
+            val c = pack(a,
+                (bil(cr) + hp[0][k].coerceIn(-lim, lim)) / 255f,
+                (bil(cg) + hp[1][k].coerceIn(-lim, lim)) / 255f,
+                (bil(cb) + hp[2][k].coerceIn(-lim, lim)) / 255f)
+            pix[i] = mix(pix[i], c, wv)
+        }
+        return Rect(gl, gt, gr + 1, gb + 1)
+    }
+
+    /** The healed pixel [hv] over the original [o] with a Photoshop blend mode. */
+    private fun blendHeal(o: Int, hv: Int, mode: HealBlend): Int {
+        val or_ = (o shr 16) and 255; val og = (o shr 8) and 255; val ob = o and 255
+        val hr = (hv shr 16) and 255; val hg = (hv shr 8) and 255; val hb = hv and 255
+        fun lum(r: Int, g: Int, b: Int) = 0.3f * r + 0.59f * g + 0.11f * b
+        val (r, g, b) = when (mode) {
+            HealBlend.MULTIPLY -> Triple(or_ * hr / 255, og * hg / 255, ob * hb / 255)
+            HealBlend.SCREEN -> Triple(255 - (255 - or_) * (255 - hr) / 255, 255 - (255 - og) * (255 - hg) / 255, 255 - (255 - ob) * (255 - hb) / 255)
+            HealBlend.DARKEN -> Triple(min(or_, hr), min(og, hg), min(ob, hb))
+            HealBlend.LIGHTEN -> Triple(max(or_, hr), max(og, hg), max(ob, hb))
+            HealBlend.COLOR -> { val d = lum(or_, og, ob) - lum(hr, hg, hb); Triple((hr + d).roundToInt(), (hg + d).roundToInt(), (hb + d).roundToInt()) }
+            HealBlend.LUMINOSITY -> { val d = lum(hr, hg, hb) - lum(or_, og, ob); Triple((or_ + d).roundToInt(), (og + d).roundToInt(), (ob + d).roundToInt()) }
+            else -> Triple(hr, hg, hb)
+        }
+        return (hv and 0xFF000000.toInt()) or (r.coerceIn(0, 255) shl 16) or (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255)
     }
 
     /**
@@ -790,7 +967,7 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
      * candidates around it, the one whose surroundings match the painted area's surroundings best
      * and whose own pixels are even (no other blemish copied in).
      */
-    internal fun bestSource(m: ByteArray, l: Int, t: Int, bw: Int, bh: Int, rad: Float): Pair<Int, Int>? {
+    internal fun bestSource(m: ByteArray, l: Int, t: Int, bw: Int, bh: Int, rad: Float, src: IntArray = pix): Pair<Int, Int>? {
         val ring = max(2, (rad * 0.6f).toInt())
         // Ring pixels (just outside the painted area) and inner pixels, sampled.
         val ringPts = ArrayList<Int>(); val innerPts = ArrayList<Int>()
@@ -812,7 +989,7 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
         }
         if (ringPts.isEmpty() || innerPts.isEmpty()) return null
         var ringLum = 0f
-        for (q in ringPts) ringLum += lumOf(pix[q])
+        for (q in ringPts) ringLum += lumOf(src[q])
         ringLum /= ringPts.size
         val extent = max(bw, bh).toFloat()
         var best: Pair<Int, Int>? = null
@@ -824,7 +1001,7 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
             // Surroundings alike: colour difference of the two rings.
             var ssd = 0f
             for (q in ringPts) {
-                val c1 = pix[q]; val c2 = pix[q + oy * width + ox]
+                val c1 = src[q]; val c2 = src[q + oy * width + ox]
                 val dr = ((c1 shr 16) and 255) - ((c2 shr 16) and 255); val dg = ((c1 shr 8) and 255) - ((c2 shr 8) and 255); val db = (c1 and 255) - (c2 and 255)
                 ssd += (dr * dr + dg * dg + db * db).toFloat()
             }
@@ -832,7 +1009,7 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
             // The source itself should look like clean surroundings (no spot, no edge).
             var dev = 0f; var srcA = 0
             for (q in innerPts) {
-                val c = pix[q + oy * width + ox]
+                val c = src[q + oy * width + ox]
                 if ((c ushr 24) < 200) srcA++
                 val d = lumOf(c) - ringLum
                 dev += d * d

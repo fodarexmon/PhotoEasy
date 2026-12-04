@@ -592,6 +592,51 @@ class ProToolsTest {
     }
 
     @Test
+    fun `spot healing removes a spot with every type and keeps the grain with create texture`() {
+        val w = 120; val h = 80
+        val rnd = java.util.Random(7)
+        fun scene() = RetouchCanvas(w, h, IntArray(w * h) { val n = rnd.nextInt(21) - 10; Color.rgb(170 + n, 140 + n, 120 + n) }).also { c ->
+            for (y in 36..44) for (x in 56..64) c.pix[y * w + x] = Color.rgb(60, 30, 30)
+        }
+        for (type in com.example.engine.HealType.values()) {
+            val c = scene()
+            assertNotNull("$type", c.heal(floatArrayOf(60f, 40f, 60.5f, 40f), 9f, opts = com.example.engine.HealOptions(type = type)))
+            val p = c.pix[40 * w + 60]
+            assertTrue("$type removed the spot: ${Integer.toHexString(p)}", Color.red(p) > 130)
+        }
+        // Create Texture keeps grain (not a flat fill).
+        val c = scene()
+        c.heal(floatArrayOf(60f, 40f, 60.5f, 40f), 9f, opts = com.example.engine.HealOptions(type = com.example.engine.HealType.CREATE_TEXTURE))
+        val vals = (56..64).map { Color.red(c.pix[40 * w + it]) }
+        assertTrue("grain kept: $vals", vals.max() - vals.min() >= 4)
+    }
+
+    @Test
+    fun `spot healing blend modes and long strokes`() {
+        val w = 160; val h = 60
+        val grey = Color.rgb(150, 150, 150)
+        // Darken never makes a pixel lighter than it was.
+        val c = RetouchCanvas(w, h, IntArray(w * h) { grey })
+        for (y in 25..35) for (x in 75..85) c.pix[y * w + x] = Color.rgb(90, 90, 90)
+        c.heal(floatArrayOf(80f, 30f, 80.5f, 30f), 8f, opts = com.example.engine.HealOptions(type = com.example.engine.HealType.PROXIMITY, mode = com.example.engine.HealBlend.DARKEN))
+        assertTrue(Color.red(c.pix[30 * w + 80]) <= 90)
+        val l = RetouchCanvas(w, h, IntArray(w * h) { grey })
+        for (y in 25..35) for (x in 75..85) l.pix[y * w + x] = Color.rgb(90, 90, 90)
+        l.heal(floatArrayOf(80f, 30f, 80.5f, 30f), 8f, opts = com.example.engine.HealOptions(type = com.example.engine.HealType.PROXIMITY, mode = com.example.engine.HealBlend.LIGHTEN))
+        assertTrue(Color.red(l.pix[30 * w + 80]) > 130)
+        // A long dark line across a background that changes from left to right.
+        val bg = { x: Int -> Color.rgb(60 + x, 120, 200 - x) }
+        val s = RetouchCanvas(w, h, IntArray(w * h) { i -> bg(i % w) })
+        for (x in 10..150) for (y in 29..31) s.pix[y * w + x] = Color.BLACK
+        assertNotNull(s.heal(floatArrayOf(10f, 30f, 80f, 30f, 150f, 30f), 4f, opts = com.example.engine.HealOptions(type = com.example.engine.HealType.PROXIMITY)))
+        listOf(30, 80, 130).forEach { x ->
+            val p = s.pix[30 * w + x]; val want = bg(x)
+            assertTrue("x=$x ${Integer.toHexString(p)} want ${Integer.toHexString(want)}",
+                kotlin.math.abs(Color.red(p) - Color.red(want)) < 20 && kotlin.math.abs(Color.blue(p) - Color.blue(want)) < 20)
+        }
+    }
+
+    @Test
     fun `large patch matches the gradient in its middle too`() {
         // A big selection: the colour correction must reach its centre (no flat average there).
         val w = 600; val h = 300

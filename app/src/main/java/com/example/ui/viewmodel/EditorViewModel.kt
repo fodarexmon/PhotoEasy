@@ -4791,7 +4791,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val points: List<PointF>, val docRadius: Float, val selection: Bitmap? = null
         ) : RetouchEvent()
         class Move(val points: List<PointF>, val docRadius: Float) : RetouchEvent()
-        class Heal(val layer: Layer, val docW: Int, val docH: Int, val points: List<PointF>, val docRadius: Float, val selection: Bitmap? = null) : RetouchEvent()
+        class Heal(
+            val layer: Layer, val docW: Int, val docH: Int, val points: List<PointF>, val docRadius: Float, val selection: Bitmap? = null,
+            val options: com.example.engine.HealOptions = com.example.engine.HealOptions(),
+            /** Sample All Layers: the visible layers, merged (document size). */
+            val composite: (suspend () -> Bitmap?)? = null
+        ) : RetouchEvent()
         class Fill(
             val layer: Layer, val docW: Int, val docH: Int, val pointDoc: PointF, val endDoc: PointF?,
             val brush: com.example.engine.RetouchBrush, val selection: Bitmap?
@@ -4807,6 +4812,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private var retouchSession: RetouchSession? = null
+
+    /** Sample All Layers: the merged visible layers on the retouched layer's own pixel grid. */
+    private suspend fun compositeOnLayer(render: suspend () -> Bitmap?, c: com.example.engine.RetouchCanvas): IntArray? {
+        val comp = render() ?: return null
+        val toLocal = strokeToLocal ?: return null
+        return withContext(Dispatchers.Default) {
+            val local = Bitmap.createBitmap(c.width, c.height, Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(local).drawBitmap(comp, toLocal, Paint(Paint.FILTER_BITMAP_FLAG))
+            comp.recycle()
+            IntArray(c.width * c.height).also { local.getPixels(it, 0, c.width, 0, 0, c.width, c.height); local.recycle() }
+        }
+    }
     private var retouchExecutor: java.util.concurrent.ExecutorService? = null
     private var retouchDispatcherOrNull: kotlinx.coroutines.CoroutineDispatcher? = null
     private val retouchDispatcher: kotlinx.coroutines.CoroutineDispatcher
@@ -4991,7 +5008,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             heal.points.addAll(points)
             if (phase == StrokePhase.END) {
                 healStroke = null
-                queueRetouch(RetouchEvent.Heal(heal.layer, proj.width, proj.height, heal.points.toList(), heal.docRadius, heal.selection))
+                val hOpts = st.retouchBrush.heal
+                val composite: (suspend () -> Bitmap?)? = if (hOpts.sampleAllLayers) ({
+                    val layers = proj.layers.filter { it.isVisible }.map { it.previewSnapshot() }
+                    withContext(Dispatchers.Default) {
+                        com.example.engine.LayerRenderer.renderCompositeCanvas(getApplication(), layers, proj.width, proj.height, includeBackground = false)
+                    }
+                }) else null
+                queueRetouch(RetouchEvent.Heal(heal.layer, proj.width, proj.height, heal.points.toList(), heal.docRadius, heal.selection, hOpts, composite))
             }
             return
         }
@@ -5226,9 +5250,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val c = session.canvas
                 val local = toLocalPoints(ev.points)
                 val r = ev.docRadius * strokeLocalScale
+                val ref = ev.composite?.let { compositeOnLayer(it, c) }
                 val changed = withContext(retouchDispatcher) {
                     val (selBytes, selStride) = localSelectionBytes(c, ev.selection)
-                    c.heal(local, r, selBytes, selStride)?.also { area -> c.downsampleInto(preview, area) }
+                    c.heal(local, r, selBytes, selStride, ev.options, ref)?.also { area -> c.downsampleInto(preview, area) }
                 }
                 if (changed == null) {
                     onRetouchFailed(R.string.heal_failed)
@@ -5277,14 +5302,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val c = session.canvas
                 val vec = floatArrayOf(ev.dxDoc, ev.dyDoc).also { strokeToLocal!!.mapVectors(it) }
                 // Sample All Layers: the merged visible layers on the layer's own pixel grid.
-                val ref: IntArray? = ev.composite?.invoke()?.let { comp ->
-                    withContext(Dispatchers.Default) {
-                        val local = Bitmap.createBitmap(c.width, c.height, Bitmap.Config.ARGB_8888)
-                        android.graphics.Canvas(local).drawBitmap(comp, strokeToLocal!!, Paint(Paint.FILTER_BITMAP_FLAG))
-                        comp.recycle()
-                        IntArray(c.width * c.height).also { local.getPixels(it, 0, c.width, 0, 0, c.width, c.height); local.recycle() }
-                    }
-                }
+                val ref: IntArray? = ev.composite?.let { compositeOnLayer(it, c) }
                 val changed = withContext(retouchDispatcher) {
                     // The selection on the layer's own pixels (full resolution).
                     val local = Bitmap.createBitmap(c.width, c.height, Bitmap.Config.ALPHA_8)

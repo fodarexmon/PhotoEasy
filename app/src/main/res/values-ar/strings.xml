@@ -1368,4 +1368,21 @@
     <string name="patch_sample_all">أخذ العينة من كل الطبقات</string>
     <string name="patch_sample_all_hint">يأخذ البكسلات من كل الطبقات الظاهرة ويضع النتيجة في هذه الطبقة (يمكنك العمل على طبقة فارغة).</string>
     <string name="patch_source_outside">جزء من المصدر خارج حدود الصورة: تكررت بكسلات الحافة هناك.</string>
+    <string name="heal_type">النوع</string>
+    <string name="heal_type_content_aware">مدرك للمحتوى</string>
+    <string name="heal_type_proximity">مطابقة القرب</string>
+    <string name="heal_type_texture">إنشاء نسيج</string>
+    <string name="heal_type_content_aware_hint">يعيد بناء المنطقة مما حولها: الأفضل للبقع الأكبر والأسلاك والخطوط.</string>
+    <string name="heal_type_proximity_hint">ينسخ النسيج من أنسب منطقة سليمة بجوارها؛ الضربات الطويلة تُعالج جزءًا جزءًا.</string>
+    <string name="heal_type_texture_hint">لون ناعم من المحيط مع حبيبات المنطقة الدقيقة نفسها: للبشرة والسماء وحبيبات الفيلم.</string>
+    <string name="heal_mode">وضع الدمج</string>
+    <string name="heal_mode_normal">عادي</string>
+    <string name="heal_mode_replace">استبدال</string>
+    <string name="heal_mode_multiply">مضاعفة</string>
+    <string name="heal_mode_screen">تفتيح شاشة</string>
+    <string name="heal_mode_darken">تغميق</string>
+    <string name="heal_mode_lighten">تفتيح</string>
+    <string name="heal_mode_color">اللون</string>
+    <string name="heal_mode_luminosity">الإضاءة</string>
+    <string name="heal_hardness">صلابة الفرشاة</string>
 </resources>

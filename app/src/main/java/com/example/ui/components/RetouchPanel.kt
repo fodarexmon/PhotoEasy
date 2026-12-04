@@ -185,6 +185,7 @@ fun RetouchPanel(
             Text(stringResource(R.string.heal_info), color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             RSlider(R.string.retouch_size, sizeDp, 4f..200f, "${sizeDp.roundToInt()} dp", onSizeChange)
+            HealOptionsSection(brush.heal) { onBrushChange(brush.copy(heal = it)) }
         } else if (tool == RetouchTool.FILL) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(FillMode.COLOR to R.string.fill_mode_color, FillMode.GRADIENT to R.string.fill_mode_gradient, FillMode.PATTERN to R.string.fill_mode_pattern)
@@ -407,5 +408,58 @@ private fun PatchStepSlider(label: Int, value: Int, range: IntRange, onChange: (
             colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary),
             modifier = Modifier.height(32.dp)
         )
+    }
+}
+
+
+/** Spot Healing options: type, blend mode, brush hardness, Sample All Layers. */
+@Composable
+private fun HealOptionsSection(o: com.example.engine.HealOptions, onChange: (com.example.engine.HealOptions) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.heal_type), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                com.example.engine.HealType.CONTENT_AWARE to R.string.heal_type_content_aware,
+                com.example.engine.HealType.PROXIMITY to R.string.heal_type_proximity,
+                com.example.engine.HealType.CREATE_TEXTURE to R.string.heal_type_texture
+            ).forEach { (t, label) ->
+                FilterChip(selected = o.type == t, onClick = { onChange(o.copy(type = t)) },
+                    label = { Text(stringResource(label), fontSize = 11.sp, maxLines = 2) },
+                    modifier = Modifier.weight(1f).heightIn(min = 40.dp).testTag("heal_type_${t.name.lowercase()}"))
+            }
+        }
+        Text(
+            stringResource(when (o.type) {
+                com.example.engine.HealType.CONTENT_AWARE -> R.string.heal_type_content_aware_hint
+                com.example.engine.HealType.PROXIMITY -> R.string.heal_type_proximity_hint
+                com.example.engine.HealType.CREATE_TEXTURE -> R.string.heal_type_texture_hint
+            }),
+            color = Color.Gray, fontSize = 11.sp
+        )
+        Text(stringResource(R.string.heal_mode), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                com.example.engine.HealBlend.NORMAL to R.string.heal_mode_normal, com.example.engine.HealBlend.REPLACE to R.string.heal_mode_replace,
+                com.example.engine.HealBlend.MULTIPLY to R.string.heal_mode_multiply, com.example.engine.HealBlend.SCREEN to R.string.heal_mode_screen,
+                com.example.engine.HealBlend.DARKEN to R.string.heal_mode_darken, com.example.engine.HealBlend.LIGHTEN to R.string.heal_mode_lighten,
+                com.example.engine.HealBlend.COLOR to R.string.heal_mode_color, com.example.engine.HealBlend.LUMINOSITY to R.string.heal_mode_luminosity
+            ).forEach { (md, label) ->
+                FilterChip(selected = o.mode == md, onClick = { onChange(o.copy(mode = md)) },
+                    label = { Text(stringResource(label), fontSize = 11.sp) }, modifier = Modifier.testTag("heal_mode_${md.name.lowercase()}"))
+            }
+        }
+        if (o.mode != com.example.engine.HealBlend.REPLACE) {
+            Row(Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.heal_hardness), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text("${(o.hardness * 100).roundToInt()}%", color = IndigoPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            Slider(value = o.hardness, onValueChange = { onChange(o.copy(hardness = it)) },
+                colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary), modifier = Modifier.height(32.dp))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.patch_sample_all), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Switch(checked = o.sampleAllLayers, onCheckedChange = { onChange(o.copy(sampleAllLayers = it)) }, modifier = Modifier.testTag("heal_sample_all"))
+        }
+        if (o.sampleAllLayers) Text(stringResource(R.string.patch_sample_all_hint), color = Color.Gray, fontSize = 11.sp)
     }
 }
