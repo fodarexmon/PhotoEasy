@@ -455,13 +455,17 @@ object Makeup {
             }
         }
 
-        /** Outward normal of the upper lid at point [i] (away from the eye centre). */
-        fun lidNormal(e: EyeShape, pts: List<PointF>, i: Int): PointF {
+        /**
+         * Normal of a lid at point [i], pointing up the face for the upper lid ([up] true) and down
+         * it for the lower lid. (Orienting it by the eye centre flipped it near the corners, where
+         * the lid runs almost through the centre's direction, so lashes and liner went into the eye.)
+         */
+        fun lidNormal(pts: List<PointF>, i: Int, up: Boolean): PointF {
             val a = pts[max(0, i - 1)]; val b = pts[min(pts.size - 1, i + 1)]
             var nx = -(b.y - a.y); var ny = b.x - a.x
             val d = hypot(nx, ny).coerceAtLeast(1e-3f); nx /= d; ny /= d
-            val c = e.center
-            if ((pts[i].x - c.x) * nx + (pts[i].y - c.y) * ny < 0f) { nx = -nx; ny = -ny }
+            val dot = nx * down.x + ny * down.y
+            if ((up && dot > 0f) || (!up && dot < 0f)) { nx = -nx; ny = -ny }
             return PointF(nx, ny)
         }
 
@@ -484,7 +488,7 @@ object Makeup {
             val base = e.width * (0.025f + 0.09f * s.linerThickness / 100f)
             val outer = lid.mapIndexed { i, q ->
                 val t = i / (lid.size - 1f)
-                if (t < 0.12f) q else add(q, lidNormal(e, lid, i), base * (0.25f + 0.75f * t))
+                if (t < 0.12f) q else add(q, lidNormal(lid, i, up = true), base * (0.25f + 0.75f * t))
             }
             val outDir = PointF((e.outer.x - e.inner.x) / e.width.coerceAtLeast(1f), (e.outer.y - e.inner.y) / e.width.coerceAtLeast(1f))
             val wingK = s.linerWing / 100f
@@ -508,7 +512,7 @@ object Makeup {
         fun mascara(e: EyeShape) {
             val upper = resample(e.upperLid, 40)
             val lower = resample(e.lowerLid, 30)
-            val len = e.width * (0.1f + 0.2f * s.lashLength / 100f)
+            val len = e.width * (0.07f + 0.13f * s.lashLength / 100f)
             val outDir = PointF((e.outer.x - e.inner.x) / e.width.coerceAtLeast(1f), (e.outer.y - e.inner.y) / e.width.coerceAtLeast(1f))
             val area = Area(boundsOf(upper, lower), len * 1.3f + u * 0.01f)
             val m = area.mask(u * 0.0008f) { c, p ->
@@ -516,14 +520,14 @@ object Makeup {
                 // Lash line.
                 st.strokeWidth = e.width * 0.022f
                 c.drawPath(path(upper.drop(4), close = false), st)
-                fun lashes(pts: List<PointF>, from: Float, count: Int, scale: Float, alpha: Int) {
+                fun lashes(pts: List<PointF>, from: Float, to: Float, count: Int, scale: Float, alpha: Int, up: Boolean) {
                     st.alpha = alpha
                     for (k in 0 until count) {
-                        val t = from + (1f - from) * k / (count - 1f)
+                        val t = from + (to - from) * k / (count - 1f)
                         val i = (t * (pts.size - 1)).roundToInt().coerceIn(0, pts.size - 1)
-                        val n = lidNormal(e, pts, i)
-                        // Lashes lean towards the outer corner more and more.
-                        val lean = 0.15f + 0.65f * t
+                        val n = lidNormal(pts, i, up)
+                        // Lashes grow away from the eye and lean a little towards the outer corner.
+                        val lean = 0.05f + 0.3f * t
                         val dir = PointF(n.x * (1f - lean) + outDir.x * lean, n.y * (1f - lean) + outDir.y * lean)
                         val dl = hypot(dir.x, dir.y).coerceAtLeast(1e-3f)
                         val l = len * scale * (0.55f + 0.6f * t) * (0.85f + 0.3f * ((k * 7919) % 13) / 13f)
@@ -534,8 +538,8 @@ object Makeup {
                         c.drawPath(Path().apply { moveTo(b.x, b.y); quadTo(ctrl.x, ctrl.y, tip.x, tip.y) }, st)
                     }
                 }
-                lashes(upper, 0.12f, 34, 1f, 235)
-                lashes(lower, 0.45f, 12, 0.4f, 130)
+                lashes(upper, 0.15f, 0.97f, 34, 1f, 235, up = true)
+                lashes(lower, 0.5f, 0.95f, 10, 0.35f, 120, up = false)
             }
             val k = s.mascara / 100f
             area.apply(m) { w, l ->

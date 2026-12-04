@@ -131,6 +131,24 @@ class MakeupTest {
     }
 
     @Test
+    fun mascaraStaysOutsideTheEyeOpening() {
+        val (b, f) = scene()
+        val out = Makeup.render(b, listOf(f), listOf(MakeupSettings(mascara = 100f, lashLength = 100f)))
+        // Inside the eye, near both corners and in the middle: the white stays white.
+        listOf(127 to 180, 173 to 180, 150 to 186, 227 to 180, 273 to 180).forEach { (x, y) ->
+            val l0 = lab(b.getPixel(x, y))[0]; val l1 = lab(out.getPixel(x, y))[0]
+            assertTrue("no lashes inside the eye at ($x,$y): $l0 -> $l1", l1 > l0 - 6f)
+        }
+        // Above the upper lid, the lashes darken the skin.
+        var darker = 0
+        for (x in 125..175 step 5) {
+            val l0 = lab(b.getPixel(x, 162))[0]; val l1 = lab(out.getPixel(x, 162))[0]
+            if (l1 < l0 - 8f) darker++
+        }
+        assertTrue("lashes above the lid ($darker columns)", darker >= 3)
+    }
+
+    @Test
     fun contourDarkensAndHighlightBrightens() {
         val (b, f) = scene()
         val dark = Makeup.render(b, listOf(f), listOf(MakeupSettings(contour = 100f)))
