@@ -4799,7 +4799,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         class End(val points: List<PointF>, val docRadius: Float) : RetouchEvent()
         class Patch(
             val layer: Layer, val docW: Int, val docH: Int, val selection: Bitmap,
-            val dxDoc: Float, val dyDoc: Float
+            val dxDoc: Float, val dyDoc: Float,
+            val options: com.example.engine.PatchOptions = com.example.engine.PatchOptions(),
+            /** Sample All Layers: the visible layers, merged (document size). */
+            val composite: (suspend () -> Bitmap?)? = null
         ) : RetouchEvent()
     }
 
@@ -5021,7 +5024,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.value = st.copy(statusMessage = tr(R.string.retouch_patch_hint))
                 return
             }
-            queueRetouch(RetouchEvent.Patch(layer, proj.width, proj.height, sel, end.x - start.x, end.y - start.y))
+            val opts = st.retouchBrush.patch
+            val composite: (suspend () -> Bitmap?)? = if (opts.sampleAllLayers) ({
+                val layers = proj.layers.filter { it.isVisible }.map { it.previewSnapshot() }
+                withContext(Dispatchers.Default) {
+                    com.example.engine.LayerRenderer.renderCompositeCanvas(getApplication(), layers, proj.width, proj.height, includeBackground = false)
+                }
+            }) else null
+            queueRetouch(RetouchEvent.Patch(layer, proj.width, proj.height, sel, end.x - start.x, end.y - start.y, opts, composite))
             return
         }
         if (phase == StrokePhase.MOVE) {
@@ -5266,13 +5276,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 prepareStrokeMapping(ev.layer, session.canvas, ev.docW, ev.docH)
                 val c = session.canvas
                 val vec = floatArrayOf(ev.dxDoc, ev.dyDoc).also { strokeToLocal!!.mapVectors(it) }
+                // Sample All Layers: the merged visible layers on the layer's own pixel grid.
+                val ref: IntArray? = ev.composite?.invoke()?.let { comp ->
+                    withContext(Dispatchers.Default) {
+                        val local = Bitmap.createBitmap(c.width, c.height, Bitmap.Config.ARGB_8888)
+                        android.graphics.Canvas(local).drawBitmap(comp, strokeToLocal!!, Paint(Paint.FILTER_BITMAP_FLAG))
+                        comp.recycle()
+                        IntArray(c.width * c.height).also { local.getPixels(it, 0, c.width, 0, 0, c.width, c.height); local.recycle() }
+                    }
+                }
                 val changed = withContext(retouchDispatcher) {
                     // The selection on the layer's own pixels (full resolution).
                     val local = Bitmap.createBitmap(c.width, c.height, Bitmap.Config.ALPHA_8)
                     android.graphics.Canvas(local).drawBitmap(ev.selection, strokeToLocal!!, Paint(Paint.FILTER_BITMAP_FLAG))
                     val (bytes, stride) = SelectionEngine.readAlphaBytes(local)
                     local.recycle()
-                    c.patch(bytes, stride, kotlin.math.round(vec[0]).toInt(), kotlin.math.round(vec[1]).toInt())
+                    c.patch(bytes, stride, kotlin.math.round(vec[0]).toInt(), kotlin.math.round(vec[1]).toInt(), opts = ev.options, ref = ref)
                         ?.also { area -> c.downsampleInto(preview, area) }
                 }
                 if (changed == null) {
@@ -5280,6 +5299,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     return
                 }
                 commitRetouch(session)
+                if (c.lastPatchClipped) _uiState.value = _uiState.value.copy(statusMessage = tr(R.string.patch_source_outside))
             }
         }
     }

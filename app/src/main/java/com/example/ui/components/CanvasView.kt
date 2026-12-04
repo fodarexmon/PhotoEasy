@@ -183,6 +183,8 @@ fun CanvasView(
     activeSelectionTool: SelectionToolType,
     inpaintSelectionMode: com.example.ui.viewmodel.InpaintSelectionMode = com.example.ui.viewmodel.InpaintSelectionMode.BRUSH,
     selectionMask: Bitmap?,
+    /** Patch in Destination mode (the preview moves the selected pixels instead of filling it). */
+    patchDestination: Boolean = false,
     brushSizeDp: Float,
     isPerspectiveActive: Boolean,
     perspectiveCorners: List<PointF>,
@@ -2043,6 +2045,44 @@ fun CanvasView(
                     drawPath(path = path, color = Color.White.copy(alpha = 0.35f), style = Stroke(width = bandW, cap = StrokeCap.Round, join = StrokeJoin.Round))
                     drawPath(path = path, color = Color.Black.copy(alpha = 0.35f), style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                 } else if (activeTool == ActiveTool.RETOUCH) {
+                    // Patch: live preview while dragging. Source: the selection shows what will be
+                    // copied into it; Destination: the selected pixels follow the finger.
+                    val patchComposite = compositeBitmap
+                    val patchContour = selectionContourPath
+                    if (retouchTool == com.example.engine.RetouchTool.PATCH && currentPoints.size >= 2 &&
+                        patchComposite != null && !patchComposite.isRecycled && patchContour != null && !patchContour.isEmpty
+                    ) {
+                        val first = currentPoints.first(); val lastPt = currentPoints.last()
+                        val sx = targetDrawW / project.width.toFloat(); val sy = targetDrawH / project.height.toFloat()
+                        val offX = (lastPt.x - first.x) * sx; val offY = (lastPt.y - first.y) * sy
+                        val clip = android.graphics.Path()
+                        patchContour.transform(android.graphics.Matrix().apply {
+                            postScale(sx, sy); postTranslate(startX, startY)
+                            if (patchDestination) postTranslate(offX, offY)
+                        }, clip)
+                        drawIntoCanvas { c ->
+                            val nc = c.nativeCanvas
+                            val saved = nc.save()
+                            nc.clipPath(clip)
+                            val dx = if (patchDestination) offX else -offX
+                            val dy = if (patchDestination) offY else -offY
+                            nc.drawBitmap(
+                                patchComposite, null,
+                                android.graphics.RectF(startX + dx, startY + dy, startX + dx + targetDrawW, startY + dy + targetDrawH),
+                                android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                            )
+                            nc.restoreToCount(saved)
+                            // Outline of the area that will be changed, and of where its pixels come from.
+                            val outline = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                style = android.graphics.Paint.Style.STROKE; strokeWidth = 1.5.dp.toPx(); color = android.graphics.Color.WHITE
+                                pathEffect = android.graphics.DashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
+                            }
+                            nc.drawPath(clip, outline)
+                            val other = android.graphics.Path()
+                            clip.offset(if (patchDestination) -offX else offX, if (patchDestination) -offY else offY, other)
+                            nc.drawPath(other, outline.apply { color = 0xFF22D3EE.toInt() })
+                        }
+                    }
                     // Retouch brushes show their result live on the image: only a thin guide line
                     // (Patch: where the selection is dragged) and the brush outline at the finger.
                     drawPath(path = path, color = Color.Black.copy(alpha = 0.5f), style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))

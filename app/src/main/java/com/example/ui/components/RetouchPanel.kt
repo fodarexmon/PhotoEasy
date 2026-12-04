@@ -160,6 +160,7 @@ fun RetouchPanel(
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.retouch_select_area), fontSize = 12.sp)
             }
+            PatchOptionsSection(brush.patch) { onBrushChange(brush.copy(patch = it)) }
         } else if (tool == RetouchTool.BRUSH || tool == RetouchTool.ERASER) {
             if (tool == RetouchTool.BRUSH) {
                 ColorPickRow(brush.fillColor, isFillPicking, onFillPickingChange, { customColor = 1 }) { onBrushChange(brush.copy(fillColor = it)) }
@@ -340,4 +341,71 @@ private fun RSlider(label: Int, value: Float, range: ClosedFloatingPointRange<Fl
         Text(valueText, color = IndigoPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
     Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onValue, valueRange = range)
+}
+
+
+/** Patch options (Photoshop's options bar): Normal or Content-Aware, and their settings. */
+@Composable
+private fun PatchOptionsSection(o: com.example.engine.PatchOptions, onChange: (com.example.engine.PatchOptions) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(
+                selected = !o.contentAware, onClick = { onChange(o.copy(contentAware = false)) },
+                label = { Text(stringResource(R.string.patch_mode_normal), fontSize = 12.sp) },
+                modifier = Modifier.weight(1f).testTag("patch_normal")
+            )
+            FilterChip(
+                selected = o.contentAware, onClick = { onChange(o.copy(contentAware = true)) },
+                label = { Text(stringResource(R.string.patch_mode_content_aware), fontSize = 12.sp) },
+                modifier = Modifier.weight(1f).testTag("patch_content_aware")
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(
+                selected = !o.destination, onClick = { onChange(o.copy(destination = false)) },
+                label = { Text(stringResource(R.string.patch_source), fontSize = 12.sp) },
+                modifier = Modifier.weight(1f).testTag("patch_source")
+            )
+            FilterChip(
+                selected = o.destination, onClick = { onChange(o.copy(destination = true)) },
+                label = { Text(stringResource(R.string.patch_destination), fontSize = 12.sp) },
+                modifier = Modifier.weight(1f).testTag("patch_destination")
+            )
+        }
+        Text(
+            stringResource(if (o.destination) R.string.patch_destination_hint else R.string.patch_source_hint),
+            color = Color.Gray, fontSize = 11.sp
+        )
+        if (!o.contentAware) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.patch_transparent), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Switch(checked = o.transparent, onCheckedChange = { onChange(o.copy(transparent = it)) }, modifier = Modifier.testTag("patch_transparent"))
+            }
+            PatchStepSlider(R.string.patch_diffusion, o.diffusion, 1..7) { onChange(o.copy(diffusion = it)) }
+        } else {
+            PatchStepSlider(R.string.patch_structure, o.structure, 1..7) { onChange(o.copy(structure = it)) }
+            PatchStepSlider(R.string.patch_color, o.color, 0..10) { onChange(o.copy(color = it)) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.patch_sample_all), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Switch(checked = o.sampleAllLayers, onCheckedChange = { onChange(o.copy(sampleAllLayers = it)) }, modifier = Modifier.testTag("patch_sample_all"))
+        }
+        if (o.sampleAllLayers) Text(stringResource(R.string.patch_sample_all_hint), color = Color.Gray, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun PatchStepSlider(label: Int, value: Int, range: IntRange, onChange: (Int) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth()) {
+            Text(stringResource(label), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text("$value", color = IndigoPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        Slider(
+            value = value.toFloat(), onValueChange = { onChange(it.roundToInt().coerceIn(range)) },
+            valueRange = range.first.toFloat()..range.last.toFloat(), steps = (range.last - range.first - 1).coerceAtLeast(0),
+            colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary),
+            modifier = Modifier.height(32.dp)
+        )
+    }
 }

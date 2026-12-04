@@ -53,7 +53,23 @@ data class RetouchBrush(
     val brushSpacing: Float = 0.12f,
     /** Stroke smoothing 0..1 (steadier lines). */
     val brushSmoothing: Float = 0.3f,
-    val brushTip: BrushTip = BrushTip.ROUND
+    val brushTip: BrushTip = BrushTip.ROUND,
+    /** Patch tool options. */
+    val patch: PatchOptions = PatchOptions()
+)
+
+/** Patch tool options (Photoshop): Normal (Source / Destination, Transparent, Diffusion) or Content-Aware. */
+data class PatchOptions(
+    val destination: Boolean = false,
+    val transparent: Boolean = false,
+    /** 1..7: how far the colour blend reaches into the surroundings. */
+    val diffusion: Int = 5,
+    val contentAware: Boolean = false,
+    /** 1..7: Content-Aware, how closely the source's structure is kept. */
+    val structure: Int = 4,
+    /** 0..10: Content-Aware, how much the colours adapt. */
+    val color: Int = 5,
+    val sampleAllLayers: Boolean = false
 )
 
 /**
@@ -470,86 +486,231 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
 
     // --- Patch -------------------------------------------------------------------------------
 
+    /** The last [patch] took part of its source from beyond the picture's edge. */
+    var lastPatchClipped: Boolean = false
+        private set
+
     /**
-     * Replaces the area selected in [mask] (alpha bytes, w x h, row stride [maskStride]) with the
-     * pixels found [ox], [oy] away, and blends their colour into the surroundings so no seam shows.
-     * Returns the changed area, or null when nothing is selected.
+     * Patch (Photoshop): replaces the area selected in [mask] (alpha bytes, w x h, row stride
+     * [maskStride]) with the pixels found [ox], [oy] away (Source), or copies the selected pixels
+     * there (Destination), and blends their colour into the surroundings so no seam shows.
+     * [ref] (same size as [pix]) is read instead of the layer's pixels: "Sample All Layers", the
+     * result then going into the layer. Returns the changed area, or null when nothing is selected.
      */
-    fun patch(mask: ByteArray, maskStride: Int, ox: Int, oy: Int, hint: Rect? = null): Rect? {
-        var l = width; var t = height; var r = -1; var b = -1
+    fun patch(
+        mask: ByteArray, maskStride: Int, ox: Int, oy: Int, hint: Rect? = null,
+        opts: PatchOptions = PatchOptions(), ref: IntArray? = null
+    ): Rect? {
+        var l0 = width; var t0 = height; var r0 = -1; var b0 = -1
         // [hint]: the mask is known to lie inside it (no full-image scan).
         val sy0 = hint?.top?.coerceIn(0, height) ?: 0; val sy1 = hint?.bottom?.coerceIn(0, height) ?: height
         val sx0 = hint?.left?.coerceIn(0, width) ?: 0; val sx1 = hint?.right?.coerceIn(0, width) ?: width
         for (y in sy0 until sy1) {
             val row = y * maskStride
             for (x in sx0 until sx1) if ((mask[row + x].toInt() and 255) > 8) {
-                if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > b) b = y
+                if (x < l0) l0 = x; if (x > r0) r0 = x; if (y < t0) t0 = y; if (y > b0) b0 = y
             }
         }
-        if (r < 0) return null
+        if (r0 < 0) return null
+        // Destination: the selection moves to where it is dragged and takes the pixels it left,
+        // i.e. Source mode on the moved selection with the opposite offset.
+        val mdx = if (opts.destination) ox else 0; val mdy = if (opts.destination) oy else 0
+        val sox = if (opts.destination) -ox else ox; val soy = if (opts.destination) -oy else oy
+        fun maskAt(x: Int, y: Int): Int {
+            val mx = x - mdx; val my = y - mdy
+            if (mx < 0 || my < 0 || mx >= width || my >= height) return 0
+            return mask[my * maskStride + mx].toInt() and 255
+        }
+        val l = max(0, l0 + mdx); val t = max(0, t0 + mdy); val r = min(width - 1, r0 + mdx); val b = min(height - 1, b0 + mdy)
+        if (l > r || t > b) return null
+        fun base(i: Int) = ref?.get(i) ?: pix[i]
+        val extent = max(r - l, b - t).coerceAtLeast(1)
+        // Part of the source beyond the picture: its edge pixels repeat there.
+        lastPatchClipped = l + sox < 0 || t + soy < 0 || r + sox >= width || b + soy >= height
+        if (opts.contentAware) return contentAwarePatch(::maskAt, l, t, r, b, sox, soy, opts, ref)
+
         // Grid over the area plus a margin of known pixels, at most ~200 cells per side.
-        val margin = max(4, (max(r - l, b - t) * 0.06f).toInt())
+        val diffusion = opts.diffusion.coerceIn(1, 7)
+        val margin = max(4, (extent * (0.06f + 0.01f * diffusion)).toInt())
         val gl = max(0, l - margin); val gt = max(0, t - margin); val gr = min(width - 1, r + margin); val gb = min(height - 1, b + margin)
         val bw = gr - gl + 1; val bh = gb - gt + 1
         val cell = max(1, (max(bw, bh) + 199) / 200)
         val gw = (bw + cell - 1) / cell; val gh = (bh + cell - 1) / cell
-        fun srcAt(x: Int, y: Int): Int = pix[(y + oy).coerceIn(0, height - 1) * width + (x + ox).coerceIn(0, width - 1)]
+        fun srcAt(x: Int, y: Int): Int = base((y + soy).coerceIn(0, height - 1) * width + (x + sox).coerceIn(0, width - 1))
         // Edge differences (destination - source) on cells outside the selection; unknown inside.
         val known = BooleanArray(gw * gh)
         val dr = FloatArray(gw * gh); val dg = FloatArray(gw * gh); val db = FloatArray(gw * gh)
-        var sumR = 0f; var sumG = 0f; var sumB = 0f; var cnt = 0
         for (gy in 0 until gh) for (gx in 0 until gw) {
             var inside = false
             var ar = 0f; var ag = 0f; var ab = 0f; var n = 0
             for (yy in gt + gy * cell until min(gb + 1, gt + (gy + 1) * cell)) for (xx in gl + gx * cell until min(gr + 1, gl + (gx + 1) * cell)) {
-                if ((mask[yy * maskStride + xx].toInt() and 255) > 8) inside = true
-                val d = pix[yy * width + xx]; val s = srcAt(xx, yy)
+                if (maskAt(xx, yy) > 8) inside = true
+                val d = base(yy * width + xx); val s = srcAt(xx, yy)
                 ar += ((d shr 16) and 255) - ((s shr 16) and 255)
                 ag += ((d shr 8) and 255) - ((s shr 8) and 255)
                 ab += (d and 255) - (s and 255); n++
             }
             val g = gy * gw + gx
-            if (!inside && n > 0) {
-                known[g] = true; dr[g] = ar / n; dg[g] = ag / n; db[g] = ab / n
-                sumR += dr[g]; sumG += dg[g]; sumB += db[g]; cnt++
-            }
+            if (!inside && n > 0) { known[g] = true; dr[g] = ar / n; dg[g] = ag / n; db[g] = ab / n }
         }
-        if (cnt > 0) for (g in 0 until gw * gh) if (!known[g]) { dr[g] = sumR / cnt; dg[g] = sumG / cnt; db[g] = sumB / cnt }
-        // Laplace smoothing of the unknown cells (Gauss-Seidel): a smooth colour membrane.
-        repeat(400) {
-            for (gy in 0 until gh) for (gx in 0 until gw) {
-                val g = gy * gw + gx
-                if (known[g]) continue
-                var ar = 0f; var ag = 0f; var ab = 0f; var n = 0
-                if (gx > 0) { ar += dr[g - 1]; ag += dg[g - 1]; ab += db[g - 1]; n++ }
-                if (gx < gw - 1) { ar += dr[g + 1]; ag += dg[g + 1]; ab += db[g + 1]; n++ }
-                if (gy > 0) { ar += dr[g - gw]; ag += dg[g - gw]; ab += db[g - gw]; n++ }
-                if (gy < gh - 1) { ar += dr[g + gw]; ag += dg[g + gw]; ab += db[g + gw]; n++ }
-                dr[g] = ar / n; dg[g] = ag / n; db[g] = ab / n
-            }
-        }
-        // Source + interpolated difference, mixed in by the selection's own soft edge.
-        val out = IntArray(bw * bh)
+        // Smooth colour membrane over the unknown cells (coarse-to-fine, so large areas converge).
+        solveMembrane(known, arrayOf(dr, dg, db), gw, gh)
+
+        // Soft edge: Diffusion widens the blend into the surroundings.
+        val m = FloatArray(bw * bh)
+        for (y in gt..gb) for (x in gl..gr) m[(y - gt) * bw + (x - gl)] = maskAt(x, y) / 255f
+        val sigma = (diffusion - 1) / 6f * extent * 0.015f
+        val soft = if (sigma >= 0.6f) FloatArray(bw * bh).also { ArtFilters.blur(m, it, bw, bh, sigma) }.also { o ->
+            // The selection itself stays fully replaced; only the outside gets the gradual blend.
+            for (k in o.indices) o[k] = max(o[k], m[k]).let { v -> if (m[k] >= 0.99f) 1f else v }
+        } else m
+
+        // Source + interpolated difference.
+        val pr = FloatArray(bw * bh); val pg = FloatArray(bw * bh); val pb = FloatArray(bw * bh)
         for (y in gt..gb) for (x in gl..gr) {
-            val m = (mask[y * maskStride + x].toInt() and 255) / 255f
-            val i = y * width + x
-            if (m <= 0f) { out[(y - gt) * bw + (x - gl)] = pix[i]; continue }
+            val k = (y - gt) * bw + (x - gl)
             val fx = ((x - gl) / cell.toFloat() - 0.5f).coerceIn(0f, (gw - 1).toFloat())
             val fy = ((y - gt) / cell.toFloat() - 0.5f).coerceIn(0f, (gh - 1).toFloat())
             val x0 = fx.toInt(); val y0 = fy.toInt(); val x1 = min(x0 + 1, gw - 1); val y1 = min(y0 + 1, gh - 1)
             val ax = fx - x0; val ay = fy - y0
             fun bil(a: FloatArray) = (a[y0 * gw + x0] * (1 - ax) + a[y0 * gw + x1] * ax) * (1 - ay) + (a[y1 * gw + x0] * (1 - ax) + a[y1 * gw + x1] * ax) * ay
             val s = srcAt(x, y)
-            val patched = pack(
-                pix[i] ushr 24,
-                (((s shr 16) and 255) + bil(dr)) / 255f,
-                (((s shr 8) and 255) + bil(dg)) / 255f,
-                ((s and 255) + bil(db)) / 255f
-            )
-            out[(y - gt) * bw + (x - gl)] = mix(pix[i], patched, m)
+            pr[k] = ((s shr 16) and 255) + bil(dr); pg[k] = ((s shr 8) and 255) + bil(dg); pb[k] = (s and 255) + bil(db)
+        }
+        if (opts.transparent) {
+            // Transparent: only the source's texture (detail) goes in, over the destination's own
+            // tones and colours.
+            val dR = FloatArray(bw * bh); val dG = FloatArray(bw * bh); val dB = FloatArray(bw * bh)
+            for (y in gt..gb) for (x in gl..gr) {
+                val c = base(y * width + x); val k = (y - gt) * bw + (x - gl)
+                dR[k] = ((c shr 16) and 255).toFloat(); dG[k] = ((c shr 8) and 255).toFloat(); dB[k] = (c and 255).toFloat()
+            }
+            val sg = max(1.5f, extent * 0.03f)
+            for ((pa, da) in listOf(pr to dR, pg to dG, pb to dB)) {
+                val lp = FloatArray(bw * bh); val ld = FloatArray(bw * bh)
+                ArtFilters.blur(pa, lp, bw, bh, sg); ArtFilters.blur(da, ld, bw, bh, sg)
+                for (k in pa.indices) pa[k] = ld[k] + (pa[k] - lp[k])
+            }
+        }
+        val out = IntArray(bw * bh)
+        for (y in gt..gb) for (x in gl..gr) {
+            val k = (y - gt) * bw + (x - gl)
+            val i = y * width + x
+            val w = soft[k]
+            if (w <= 0f) { out[k] = pix[i]; continue }
+            val patched = pack(base(i) ushr 24, pr[k] / 255f, pg[k] / 255f, pb[k] / 255f)
+            out[k] = mix(pix[i], patched, w)
         }
         for (y in gt..gb) System.arraycopy(out, (y - gt) * bw, pix, y * width + gl, bw)
         return Rect(gl, gt, gr + 1, gb + 1)
+    }
+
+    /**
+     * Content-Aware patch: the hole is synthesised from texture near the source (Structure: how
+     * close to it), then blended in (Color: how much the colours adapt).
+     */
+    private fun contentAwarePatch(
+        maskAt: (Int, Int) -> Int, l: Int, t: Int, r: Int, b: Int, sox: Int, soy: Int,
+        opts: PatchOptions, ref: IntArray?
+    ): Rect? {
+        val ext = max(r - l, b - t).coerceAtLeast(1)
+        // Source window: tight at Structure 7, wide at 1.
+        val grow = (ext * (0.1f + 0.15f * (7 - opts.structure.coerceIn(1, 7)))).toInt()
+        val sl = max(0, l + sox - grow); val st = max(0, t + soy - grow)
+        val sr = min(width - 1, r + sox + grow); val sb = min(height - 1, b + soy + grow)
+        val pad = max(8, (ext * 0.15f).toInt())
+        val cl = max(0, min(l, sl) - pad); val ct = max(0, min(t, st) - pad)
+        val cr = min(width - 1, max(r, sr) + pad); val cb = min(height - 1, max(b, sb) + pad)
+        val cw = cr - cl + 1; val ch = cb - ct + 1
+        val crop = IntArray(cw * ch)
+        val maskPx = IntArray(cw * ch)
+        val protect = IntArray(cw * ch)
+        for (y in ct..cb) for (x in cl..cr) {
+            val k = (y - ct) * cw + (x - cl)
+            val i = y * width + x
+            crop[k] = (ref?.get(i) ?: pix[i]) or 0xFF000000.toInt()
+            val mv = maskAt(x, y)
+            maskPx[k] = mv shl 24
+            // Texture may only come from the source window.
+            if (x < sl || x > sr || y < st || y > sb || mv > 8) protect[k] = 0xFF000000.toInt()
+        }
+        val src = android.graphics.Bitmap.createBitmap(crop, cw, ch, android.graphics.Bitmap.Config.ARGB_8888)
+        val mk = android.graphics.Bitmap.createBitmap(maskPx, cw, ch, android.graphics.Bitmap.Config.ARGB_8888)
+        val pr = android.graphics.Bitmap.createBitmap(protect, cw, ch, android.graphics.Bitmap.Config.ARGB_8888)
+        val color = opts.color.coerceIn(0, 10)
+        val filled = InpaintEngine.inpaint(
+            src, mk, smartEdgeSnap = false, seamlessBlend = color > 0,
+            featherPx = (1 + color * ext / 400).coerceIn(1, 24), protectMask = pr
+        )
+        val res = IntArray(cw * ch)
+        filled.getPixels(res, 0, cw, 0, 0, cw, ch)
+        listOf(src, mk, pr, filled).forEach { if (!it.isRecycled) it.recycle() }
+        for (y in ct..cb) for (x in cl..cr) {
+            val w = maskAt(x, y) / 255f
+            if (w <= 0f) continue
+            val i = y * width + x
+            val c = res[(y - ct) * cw + (x - cl)]
+            pix[i] = mix(pix[i], (c and 0x00FFFFFF) or ((ref?.get(i) ?: pix[i]).let { o -> if (ref != null) 0xFF000000.toInt() else o and 0xFF000000.toInt() }), w)
+        }
+        return Rect(l, t, r + 1, b + 1)
+    }
+
+    /**
+     * Fills the cells that are not [known] with a smooth (harmonic) interpolation of the known
+     * ones, for each array in [ch]. Solved coarse-to-fine: a coarse grid gives the large-scale
+     * shape, which the finer grids only refine, so big areas converge instead of staying flat.
+     */
+    private fun solveMembrane(known: BooleanArray, ch: Array<FloatArray>, gw: Int, gh: Int) {
+        var any = false
+        for (k in known.indices) if (known[k]) { any = true; break }
+        if (!any) return
+        if (gw > 12 || gh > 12) {
+            val cw = (gw + 1) / 2; val chh = (gh + 1) / 2
+            val ck = BooleanArray(cw * chh)
+            val cv = Array(ch.size) { FloatArray(cw * chh) }
+            for (cy in 0 until chh) for (cx in 0 until cw) {
+                var n = 0
+                val acc = FloatArray(ch.size)
+                for (dy in 0..1) for (dx in 0..1) {
+                    val x = cx * 2 + dx; val y = cy * 2 + dy
+                    if (x >= gw || y >= gh) continue
+                    val g = y * gw + x
+                    if (known[g]) { n++; for (c in ch.indices) acc[c] += ch[c][g] }
+                }
+                if (n > 0) { ck[cy * cw + cx] = true; for (c in ch.indices) cv[c][cy * cw + cx] = acc[c] / n }
+            }
+            solveMembrane(ck, cv, cw, chh)
+            // Start the unknown fine cells from the coarse solution.
+            for (y in 0 until gh) for (x in 0 until gw) {
+                val g = y * gw + x
+                if (known[g]) continue
+                val c = (y / 2) * cw + (x / 2)
+                for (k in ch.indices) ch[k][g] = cv[k][c]
+            }
+        } else {
+            var n = 0; val acc = FloatArray(ch.size)
+            for (g in known.indices) if (known[g]) { n++; for (c in ch.indices) acc[c] += ch[c][g] }
+            for (g in known.indices) if (!known[g]) for (c in ch.indices) ch[c][g] = acc[c] / n
+        }
+        // Over-relaxed Gauss-Seidel on this level.
+        val omega = 1.85f
+        val iters = if (gw > 12 || gh > 12) 60 else 300
+        repeat(iters) {
+            for (y in 0 until gh) for (x in 0 until gw) {
+                val g = y * gw + x
+                if (known[g]) continue
+                var nn = 0
+                for (c in ch.indices) {
+                    val a = ch[c]
+                    var s = 0f; nn = 0
+                    if (x > 0) { s += a[g - 1]; nn++ }
+                    if (x < gw - 1) { s += a[g + 1]; nn++ }
+                    if (y > 0) { s += a[g - gw]; nn++ }
+                    if (y < gh - 1) { s += a[g + gw]; nn++ }
+                    if (nn > 0) a[g] += omega * (s / nn - a[g])
+                }
+            }
+        }
     }
 
     // --- Spot Healing ---------------------------------------------------------------------------
@@ -621,7 +782,7 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
         // patch() works on a full-image mask: build it only inside the box.
         val full = ByteArray(width * height)
         for (y in 0 until bh) System.arraycopy(m, y * bw, full, (y + t) * width + l, bw)
-        return patch(full, width, off.first, off.second, Rect(l, t, rr + 1, b + 1))
+        return patch(full, width, off.first, off.second, Rect(l, t, rr + 1, b + 1), PatchOptions(diffusion = 1))
     }
 
     /**

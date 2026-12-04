@@ -1351,4 +1351,17 @@
     <string name="layer_invert_colors">Invert colours</string>
     <string name="status_inverting_colors">Inverting colours…</string>
     <string name="status_colors_inverted">Colours inverted</string>
+    <string name="patch_mode_normal">Normal</string>
+    <string name="patch_mode_content_aware">Content-Aware</string>
+    <string name="patch_source">Source</string>
+    <string name="patch_destination">Destination</string>
+    <string name="patch_source_hint">Drag the selection onto a clean area: the selection takes its pixels.</string>
+    <string name="patch_destination_hint">Drag the selection to where you want a copy of it.</string>
+    <string name="patch_transparent">Transparent (texture only)</string>
+    <string name="patch_diffusion">Diffusion</string>
+    <string name="patch_structure">Structure</string>
+    <string name="patch_color">Color</string>
+    <string name="patch_sample_all">Sample All Layers</string>
+    <string name="patch_sample_all_hint">Takes pixels from all visible layers and puts the result in this layer (you can work on an empty layer).</string>
+    <string name="patch_source_outside">Part of the source is beyond the picture\'s edge: its edge pixels were repeated there.</string>
 </resources>

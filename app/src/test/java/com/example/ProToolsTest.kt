@@ -591,6 +591,78 @@ class ProToolsTest {
         assertEquals(120.0, Color.green(p).toDouble(), 6.0)
     }
 
+    @Test
+    fun `large patch matches the gradient in its middle too`() {
+        // A big selection: the colour correction must reach its centre (no flat average there).
+        val w = 600; val h = 300
+        // Curved gradient: the edge differences vary along the selection.
+        val c = RetouchCanvas(w, h, IntArray(w * h) { i -> val x = i % w; Color.rgb(40 + 200 * x * x / (w * w), 100, 100) })
+        val mask = ByteArray(w * h)
+        for (y in 20..280) for (x in 40..300) mask[y * w + x] = 255.toByte()
+        for (y in 100..200) for (x in 120..220) c.pix[y * w + x] = Color.BLACK
+        assertNotNull(c.patch(mask, w, 260, 0))
+        // Expected red at x along the gradient.
+        listOf(60, 170, 280).forEach { x ->
+            val want = 40 + 200 * x * x / (w * w)
+            val got = Color.red(c.pix[150 * w + x])
+            assertTrue("x=$x red $got, want ~$want", kotlin.math.abs(got - want) <= 12)
+        }
+    }
+
+    @Test
+    fun `patch destination copies the selection and transparent keeps the tones`() {
+        val w = 120; val h = 60
+        val grey = Color.rgb(120, 120, 120)
+        // Stripes in the selected area (x 10..30) on flat grey.
+        val c = RetouchCanvas(w, h, IntArray(w * h) { grey })
+        for (y in 10..50) for (x in 10..30) c.pix[y * w + x] = if (x % 4 < 2) Color.rgb(200, 200, 200) else Color.rgb(40, 40, 40)
+        val mask = ByteArray(w * h)
+        for (y in 10..50) for (x in 10..30) mask[y * w + x] = 255.toByte()
+        assertNotNull(c.patch(mask, w, 60, 0, opts = com.example.engine.PatchOptions(destination = true)))
+        fun spread(x0: Int) = (x0..x0 + 8).map { Color.red(c.pix[30 * w + it]) }.let { it.max() - it.min() }
+        assertTrue("stripes copied to the destination: ${spread(74)}", spread(74) > 60)
+        assertTrue("source kept: ${spread(14)}", spread(14) > 60)
+        // Transparent: dark destination keeps its darkness, gets the texture.
+        val d = RetouchCanvas(w, h, IntArray(w * h) { i -> if (i % w < 60) Color.rgb(40, 40, 40) else Color.rgb(200, 200, 200) })
+        for (y in 0 until h) for (x in 60 until w) d.pix[y * w + x] = if (x % 4 < 2) Color.rgb(230, 230, 230) else Color.rgb(170, 170, 170)
+        val m2 = ByteArray(w * h)
+        for (y in 15..45) for (x in 15..45) m2[y * w + x] = 255.toByte()
+        assertNotNull(d.patch(m2, w, 60, 0, opts = com.example.engine.PatchOptions(transparent = true)))
+        val mid = (26..34).map { Color.red(d.pix[30 * w + it]) }
+        assertTrue("tone kept dark: ${mid.average()}", mid.average() < 90)
+        assertTrue("texture added: $mid", mid.max() - mid.min() > 15)
+    }
+
+    @Test
+    fun `patch samples all layers into an empty layer and warns at the edge`() {
+        val w = 80; val h = 40
+        val ref = IntArray(w * h) { i -> Color.rgb(50 + (i % w), 90, 130) }
+        val empty = IntArray(w * h)
+        val c = RetouchCanvas(w, h, empty)
+        val mask = ByteArray(w * h)
+        for (y in 10..30) for (x in 10..25) mask[y * w + x] = 255.toByte()
+        assertNotNull(c.patch(mask, w, 30, 0, ref = ref))
+        val p = empty[20 * w + 18]
+        assertEquals(255, Color.alpha(p))
+        assertEquals(90.0, Color.green(p).toDouble(), 6.0)
+        assertEquals(0, Color.alpha(empty[2 * w + 2]))
+        assertTrue(!c.lastPatchClipped)
+        c.patch(mask, w, 70, 0, ref = ref)
+        assertTrue("source past the right edge", c.lastPatchClipped)
+    }
+
+    @Test
+    fun `content aware patch removes the blob`() {
+        val w = 120; val h = 80
+        val c = RetouchCanvas(w, h, IntArray(w * h) { i -> val x = i % w; val y = i / w; if ((x / 6 + y / 6) % 2 == 0) Color.rgb(150, 160, 170) else Color.rgb(130, 140, 150) })
+        for (y in 30..45) for (x in 20..35) c.pix[y * w + x] = Color.RED
+        val mask = ByteArray(w * h)
+        for (y in 26..49) for (x in 16..39) mask[y * w + x] = 255.toByte()
+        assertNotNull(c.patch(mask, w, 60, 0, opts = com.example.engine.PatchOptions(contentAware = true)))
+        val p = c.pix[38 * w + 28]
+        assertTrue("red gone: ${Integer.toHexString(p)}", Color.red(p) < 200 && Color.green(p) > 100)
+    }
+
     // --- Fill (paint bucket) ------------------------------------------------------------------
 
     @Test

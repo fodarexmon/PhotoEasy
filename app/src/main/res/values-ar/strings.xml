@@ -1355,4 +1355,17 @@
     <string name="layer_invert_colors">عكس الألوان</string>
     <string name="status_inverting_colors">جارٍ عكس الألوان…</string>
     <string name="status_colors_inverted">عُكست الألوان</string>
+    <string name="patch_mode_normal">عادي</string>
+    <string name="patch_mode_content_aware">مدرك للمحتوى</string>
+    <string name="patch_source">المصدر (Source)</string>
+    <string name="patch_destination">الوجهة (Destination)</string>
+    <string name="patch_source_hint">اسحب التحديد إلى منطقة سليمة: يأخذ التحديد بكسلاتها.</string>
+    <string name="patch_destination_hint">اسحب التحديد إلى المكان الذي تريد نسخه إليه.</string>
+    <string name="patch_transparent">شفاف (النسيج فقط)</string>
+    <string name="patch_diffusion">الانتشار (Diffusion)</string>
+    <string name="patch_structure">البنية (Structure)</string>
+    <string name="patch_color">اللون (Color)</string>
+    <string name="patch_sample_all">أخذ العينة من كل الطبقات</string>
+    <string name="patch_sample_all_hint">يأخذ البكسلات من كل الطبقات الظاهرة ويضع النتيجة في هذه الطبقة (يمكنك العمل على طبقة فارغة).</string>
+    <string name="patch_source_outside">جزء من المصدر خارج حدود الصورة: تكررت بكسلات الحافة هناك.</string>
 </resources>
