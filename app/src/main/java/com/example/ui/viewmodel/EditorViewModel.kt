@@ -5534,6 +5534,119 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // --- Warp and Invert --------------------------------------------------------------------
+
+    /** Warp needs a plain layer: free distort / skew are a different shape model. */
+    fun canWarpSelectedLayer(): Boolean {
+        val layer = _uiState.value.currentProject?.layers?.getOrNull(_uiState.value.selectedLayerIndex) ?: return false
+        if (layer.type != LayerType.IMAGE || layer.bitmap == null || layer.isLocked) return false
+        if (layer.distort != null || kotlin.math.abs(layer.skewX) > 0.01f || kotlin.math.abs(layer.skewY) > 0.01f) {
+            _uiState.value = _uiState.value.copy(statusMessage = tr(R.string.warp_needs_plain_layer))
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Warps the selected layer's pixels at full resolution. The layer grows to hold a warp that
+     * reaches past its edges, and is moved so the unwarped parts stay where they were.
+     */
+    fun applyWarp(mesh: com.example.engine.WarpMesh) {
+        val proj = _uiState.value.currentProject ?: return
+        val layer = proj.layers.getOrNull(_uiState.value.selectedLayerIndex) ?: return
+        if (layer.isLocked || layer.type != LayerType.IMAGE || mesh.isIdentity) return
+        if (proEffectJob?.isActive == true) return
+        if (pendingTransactionSnapshot != null) saveHistoryState()
+        proEffectJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_warp_applying))
+            var src: Bitmap? = null
+            var res: com.example.engine.WarpMesh.Result? = null
+            var historySaved = false
+            try {
+                src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                res = withContext(Dispatchers.Default) { com.example.engine.WarpMesh.render(src!!, mesh) }
+                val out = res!!.bitmap
+                val sw = src!!.width.toFloat(); val sh = src!!.height.toFloat()
+                // Document units per source pixel, before the layer's own scale.
+                val kx = layer.intrinsicDocumentWidth() / sw
+                val ky = layer.intrinsicDocumentHeight() / sh
+                // Where the new bitmap's centre is, relative to the old one's, in layer pixels.
+                val dx = (res!!.left + out.width / 2f) - sw / 2f
+                val dy = (res!!.top + out.height / 2f) - sh / 2f
+                val vx = dx * kx * layer.scaleX; val vy = dy * ky * layer.scaleY
+                val r = Math.toRadians(layer.rotation.toDouble())
+                val shiftX = (vx * kotlin.math.cos(r) - vy * kotlin.math.sin(r)).toFloat()
+                val shiftY = (vx * kotlin.math.sin(r) + vy * kotlin.math.cos(r)).toFloat()
+                saveHistoryState()
+                historySaved = true
+                // A linked mask stays where it is in the document.
+                layer.ensureMaskAnchor()
+                if (!commitDestructiveBitmap(proj, layer, out, out.width * kx, out.height * ky, "warp", keepBefore = true)) {
+                    throw java.io.IOException("Save failed")
+                }
+                layer.positionX += shiftX
+                layer.positionY += shiftY
+                layer.maskAnchor?.let { a -> layer.maskAnchor = a.copy(x = a.x + shiftX, y = a.y + shiftY) }
+                commitProjectMutation(statusMessage = tr(R.string.status_warp_applied), transformState = { it.copy(isProcessing = false) })
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false)
+                throw e
+            } catch (e: OutOfMemoryError) {
+                if (historySaved) rollbackToLastHistoryState()
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_effect_failed))
+            } finally {
+                val p = layer.bitmap
+                res?.bitmap?.let { if (it !== p && !it.isRecycled) it.recycle() }
+                src?.let { if (it !== p && !it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
+    /** Inverts the colours of the selected image layer's pixels (Ctrl+I); alpha is kept. */
+    fun invertLayerColors() {
+        val proj = _uiState.value.currentProject ?: return
+        val layer = proj.layers.getOrNull(_uiState.value.selectedLayerIndex) ?: return
+        if (layer.isLocked || layer.type != LayerType.IMAGE || layer.bitmap == null) return
+        if (proEffectJob?.isActive == true) return
+        if (pendingTransactionSnapshot != null) saveHistoryState()
+        proEffectJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_inverting_colors))
+            var src: Bitmap? = null
+            var out: Bitmap? = null
+            var historySaved = false
+            try {
+                src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                out = withContext(Dispatchers.Default) { com.example.engine.ColorOps.inverted(src!!) }
+                saveHistoryState()
+                historySaved = true
+                if (!commitDestructiveBitmap(proj, layer, out!!, layer.intrinsicDocumentWidth(), layer.intrinsicDocumentHeight(), "invert", keepBefore = true)) {
+                    throw java.io.IOException("Save failed")
+                }
+                commitProjectMutation(statusMessage = tr(R.string.status_colors_inverted), transformState = { it.copy(isProcessing = false) })
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false)
+                throw e
+            } catch (e: OutOfMemoryError) {
+                if (historySaved) rollbackToLastHistoryState()
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_effect_failed))
+            } finally {
+                val p = layer.bitmap
+                out?.let { if (it !== p && !it.isRecycled) it.recycle() }
+                src?.let { if (it !== p && !it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
     // --- AI colorize (model downloaded on first use) --------------------------------------
 
     /** The AI Colorize dialog: model state and download progress. */
@@ -7015,4 +7128,5 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun notifyStoragePermissionDenied() {
         _uiState.value = _uiState.value.copy(statusMessage = tr(R.string.status_storage_permission_denied))
     }
+
 }

@@ -101,6 +101,8 @@ class LayerPanelActions(
     val onAlign: (Int) -> Unit = {},
     /** Opens Blend If for the selected layer. */
     val onBlendIf: () -> Unit = {},
+    /** Inverts the selected image layer's colours (Ctrl+I). */
+    val onInvertColors: () -> Unit = {},
     /** Opens the settings of the adjustment layer at this index. */
     val onEditAdjustment: (Int) -> Unit = {},
     // Smart Objects: convert / rasterize, and the Smart Filters (layer id, filter id).
@@ -502,6 +504,13 @@ fun LayersPanel(
                                 modifier = Modifier.testTag("menu_rasterize")
                             )
                         }
+                        if (selectedLayer.type == LayerType.IMAGE) DropdownMenuItem(
+                            text = { Text(stringResource(R.string.layer_invert_colors)) },
+                            leadingIcon = { Icon(Icons.Default.InvertColors, null) },
+                            enabled = !selectedLayer.isLocked,
+                            onClick = { showActionsMenu = false; actions.onInvertColors() },
+                            modifier = Modifier.testTag("menu_invert_colors")
+                        )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.blend_if_menu)) },
                             leadingIcon = { Icon(Icons.Default.Gradient, null) },

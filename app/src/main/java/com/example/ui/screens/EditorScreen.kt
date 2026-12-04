@@ -413,6 +413,7 @@ fun EditorScreen(
         onFlatten = { viewModel.flattenImage() },
         onAlign = { viewModel.alignLayers(com.example.ui.viewmodel.EditorViewModel.LayerAlign.values()[it]) },
         onBlendIf = { showBlendIf = true },
+        onInvertColors = { if (viewModel.requireRasterized { viewModel.invertLayerColors() }) viewModel.invertLayerColors() },
         onEditAdjustment = { idx -> viewModel.selectLayer(idx); onToolSelect(ActiveTool.ADJUST) },
         onConvertToSmartObject = { viewModel.convertToSmartObject() },
         onRasterize = { viewModel.rasterizeSmartObject() },
@@ -433,6 +434,7 @@ fun EditorScreen(
     // Edit > Fill (1) / Edit > Stroke (2) dialog for the selection, 0 = closed.
     var selectionFillStroke by remember { mutableIntStateOf(0) }
     var showLiquify by remember { mutableStateOf(false) }
+    var showWarp by remember { mutableStateOf(false) }
     var liquifyFaceTab by remember { mutableStateOf(false) }
     var showFrequencySeparation by remember { mutableStateOf(false) }
     var compareOriginal by remember { mutableStateOf(false) }
@@ -1157,6 +1159,9 @@ fun EditorScreen(
                                 documentHeight = project.height,
                                 mode = transformMode,
                                 onModeChange = onTransformModeChange,
+                                onOpenWarp = if (layer.type == com.example.data.model.LayerType.IMAGE) ({
+                                    if (viewModel.canWarpSelectedLayer() && viewModel.requireRasterized { showWarp = true }) showWarp = true
+                                }) else null,
                                 pivot = transformPivot,
                                 onPivotChange = onTransformPivotChange,
                                 fromCenter = transformFromCenter,
@@ -1855,6 +1860,20 @@ fun EditorScreen(
                 onApply = { engine -> showLiquify = false; viewModel.applyLiquify(engine) },
                 startOnFaceTab = liquifyFaceTab,
                 selection = liqSelection
+            )
+        }
+    }
+
+    if (showWarp) {
+        val wLayer = project.layers.getOrNull(selectedLayerIndex)
+        val wSource = wLayer?.bitmap?.takeIf { !it.isRecycled && wLayer.type == com.example.data.model.LayerType.IMAGE }
+        if (wSource == null) {
+            showWarp = false
+        } else {
+            com.example.ui.components.WarpDialog(
+                source = wSource,
+                onDismiss = { showWarp = false },
+                onApply = { mesh -> showWarp = false; viewModel.applyWarp(mesh) }
             )
         }
     }
