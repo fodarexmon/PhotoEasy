@@ -198,6 +198,11 @@ data class EditorUiState(
     /** Clone Stamp source point (document coordinates), set by tapping in "set source" mode. */
     val cloneSourceDoc: PointF? = null,
     val isCloneSourcePicking: Boolean = false,
+    /** Clone Stamp: up to 5 saved sources (Photoshop's Clone Source panel) and the one in use. */
+    val cloneSources: List<PointF?> = List(5) { null },
+    val cloneSlot: Int = 0,
+    /** Clone Stamp: where the brush was when the current alignment began (null before the first stroke). */
+    val cloneAnchorDoc: PointF? = null,
     /** Patch: one finger draws a lasso (true) or drags the selection onto a clean area (false). */
     val patchSelecting: Boolean = true,
     /** Fill: the next tap picks the fill colour from the layer (eyedropper). */
@@ -4788,7 +4793,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         class Start(
             val layer: Layer, val docW: Int, val docH: Int, val tool: com.example.engine.RetouchTool,
             val brush: com.example.engine.RetouchBrush, val cloneOffsetDoc: PointF?,
-            val points: List<PointF>, val docRadius: Float, val selection: Bitmap? = null
+            val points: List<PointF>, val docRadius: Float, val selection: Bitmap? = null,
+            /** Clone: brush position -> source position (document). */
+            val cloneMatrix: android.graphics.Matrix? = null,
+            /** Clone: Sample current & below / all layers. */
+            val cloneComposite: (suspend () -> Bitmap?)? = null
         ) : RetouchEvent()
         class Move(val points: List<PointF>, val docRadius: Float) : RetouchEvent()
         class Heal(
@@ -4870,6 +4879,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var strokeToLocal: Matrix? = null
     private var strokeLocalScale = 1f
     private var strokeOffsetDoc: PointF? = null
+    private var strokeCloneMatrix: android.graphics.Matrix? = null
 
     fun setRetouchTool(tool: com.example.engine.RetouchTool) {
         val st = _uiState.value
@@ -4888,6 +4898,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setRetouchBrush(brush: com.example.engine.RetouchBrush) { _uiState.value = _uiState.value.copy(retouchBrush = brush) }
 
     fun setCloneSourcePicking(picking: Boolean) { _uiState.value = _uiState.value.copy(isCloneSourcePicking = picking) }
+
+    /** Switches to clone source slot [i] (its saved source, or picking one if it is empty). */
+    fun selectCloneSlot(i: Int) {
+        val st = _uiState.value
+        val src = st.cloneSources.getOrNull(i)
+        cloneOffsetDoc = null
+        _uiState.value = st.copy(
+            cloneSlot = i.coerceIn(0, 4), cloneSourceDoc = src, cloneAnchorDoc = null,
+            isCloneSourcePicking = src == null, retouchMarkerDoc = src
+        )
+    }
 
     fun setPatchSelecting(selecting: Boolean) { _uiState.value = _uiState.value.copy(patchSelecting = selecting) }
 
@@ -4924,6 +4945,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         cloneOffsetDoc = null
         _uiState.value = _uiState.value.copy(
             cloneSourceDoc = PointF(docX, docY), isCloneSourcePicking = false, retouchMarkerDoc = PointF(docX, docY),
+            cloneSources = _uiState.value.cloneSources.toMutableList().also { it[_uiState.value.cloneSlot] = PointF(docX, docY) },
+            cloneAnchorDoc = null,
             statusMessage = tr(R.string.retouch_source_set)
         )
     }
@@ -4990,15 +5013,34 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 queueRetouch(RetouchEvent.Fill(layer!!, proj.width, proj.height, PointF(first.x, first.y), null, st.retouchBrush, sel))
                 return
             }
+            var cloneMatrix: android.graphics.Matrix? = null
+            var cloneComposite: (suspend () -> Bitmap?)? = null
             if (tool == com.example.engine.RetouchTool.CLONE) {
                 val src = st.cloneSourceDoc!!
-                if (cloneOffsetDoc == null) cloneOffsetDoc = PointF(src.x - first.x, src.y - first.y)
+                val o = st.retouchBrush.clone
+                // Aligned: the brush keeps its distance to the source between strokes; not aligned:
+                // every stroke starts again from the source.
+                val anchor = if (o.aligned && st.cloneAnchorDoc != null) st.cloneAnchorDoc else PointF(first.x, first.y)
+                if (anchor !== st.cloneAnchorDoc) _uiState.value = _uiState.value.copy(cloneAnchorDoc = anchor)
+                cloneOffsetDoc = PointF(src.x - anchor.x, src.y - anchor.y)
+                cloneMatrix = com.example.engine.CloneMath.destToSource(src, anchor, o)
+                if (o.sample != com.example.engine.CloneSample.CURRENT) {
+                    val idx = st.selectedLayerIndex
+                    val layers = proj.layers.filterIndexed { i, l -> l.isVisible && (o.sample == com.example.engine.CloneSample.ALL || i <= idx) }
+                        .map { it.previewSnapshot() }
+                    cloneComposite = {
+                        withContext(Dispatchers.Default) {
+                            com.example.engine.LayerRenderer.renderCompositeCanvas(getApplication(), layers, proj.width, proj.height, includeBackground = false)
+                        }
+                    }
+                }
             }
             queueRetouch(RetouchEvent.Start(
                 layer!!, proj.width, proj.height, tool, st.retouchBrush,
                 if (tool == com.example.engine.RetouchTool.CLONE) cloneOffsetDoc else null, points.toList(), docRadius,
                 // Every brush stays inside the selection, as in Photoshop.
-                st.selectionMask?.takeIf { hasSelection }
+                st.selectionMask?.takeIf { hasSelection },
+                cloneMatrix, cloneComposite
             ))
             return
         }
@@ -5176,7 +5218,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         val last = points.lastOrNull()
         val off = strokeOffsetDoc
-        val marker = if (last != null && off != null) PointF(last.x + off.x, last.y + off.y) else null
+        val cm = strokeCloneMatrix
+        val marker = when {
+            last != null && cm != null -> floatArrayOf(last.x, last.y).also { cm.mapPoints(it) }.let { PointF(it[0], it[1]) }
+            last != null && off != null -> PointF(last.x + off.x, last.y + off.y)
+            else -> null
+        }
         // The canvas redraws the whole image: at most ~14 times a second while painting, so
         // each redraw can finish (the end of the stroke always redraws).
         val now = android.os.SystemClock.uptimeMillis()
@@ -5214,14 +5261,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 strokeLayer = ev.layer
                 strokePreview = preview
                 strokeOffsetDoc = ev.cloneOffsetDoc
+                strokeCloneMatrix = ev.cloneMatrix
                 val session = ensureRetouchSession(ev.layer)
                 prepareStrokeMapping(ev.layer, session.canvas, ev.docW, ev.docH)
                 val off = ev.cloneOffsetDoc?.let { o ->
                     val v = floatArrayOf(o.x, o.y); strokeToLocal!!.mapVectors(v); v
                 } ?: floatArrayOf(0f, 0f)
+                // The clone mapping on the layer's own pixel grid: local -> document -> source -> local.
+                val cloneLocal: FloatArray? = ev.cloneMatrix?.let { dm ->
+                    val toLocal = strokeToLocal!!
+                    val inv = android.graphics.Matrix()
+                    if (!toLocal.invert(inv)) null else {
+                        inv.postConcat(dm); inv.postConcat(toLocal)
+                        val v = FloatArray(9).also { inv.getValues(it) }
+                        floatArrayOf(v[0], v[1], v[2], v[3], v[4], v[5])
+                    }
+                }
+                val cloneRef = ev.cloneComposite?.let { compositeOnLayer(it, session.canvas) }
                 withContext(retouchDispatcher) {
                     val (selBytes, selStride) = localSelectionBytes(session.canvas, ev.selection)
-                    session.canvas.beginStroke(ev.tool, ev.brush, off[0], off[1], selBytes, selStride)
+                    session.canvas.beginStroke(ev.tool, ev.brush, off[0], off[1], selBytes, selStride, cloneLocal, cloneRef)
                 }
                 paintRetouch(session.canvas, ev.points, ev.docRadius)
             }
@@ -5244,7 +5303,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val preview = beginRetouchStep(ev.layer) ?: run { retouchPending = (retouchPending - 1).coerceAtLeast(0); return }
                 strokeLayer = ev.layer
                 strokePreview = preview
-                strokeOffsetDoc = null
+                strokeOffsetDoc = null; strokeCloneMatrix = null
                 val session = ensureRetouchSession(ev.layer)
                 prepareStrokeMapping(ev.layer, session.canvas, ev.docW, ev.docH)
                 val c = session.canvas
@@ -5265,7 +5324,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val preview = beginRetouchStep(ev.layer) ?: run { retouchPending = (retouchPending - 1).coerceAtLeast(0); return }
                 strokeLayer = ev.layer
                 strokePreview = preview
-                strokeOffsetDoc = null
+                strokeOffsetDoc = null; strokeCloneMatrix = null
                 val session = ensureRetouchSession(ev.layer)
                 prepareStrokeMapping(ev.layer, session.canvas, ev.docW, ev.docH)
                 val c = session.canvas
@@ -5296,7 +5355,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val preview = beginRetouchStep(ev.layer) ?: run { retouchPending = (retouchPending - 1).coerceAtLeast(0); return }
                 strokeLayer = ev.layer
                 strokePreview = preview
-                strokeOffsetDoc = null
+                strokeOffsetDoc = null; strokeCloneMatrix = null
                 val session = ensureRetouchSession(ev.layer)
                 prepareStrokeMapping(ev.layer, session.canvas, ev.docW, ev.docH)
                 val c = session.canvas

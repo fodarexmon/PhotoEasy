@@ -57,7 +57,26 @@ data class RetouchBrush(
     /** Patch tool options. */
     val patch: PatchOptions = PatchOptions(),
     /** Spot Healing options. */
-    val heal: HealOptions = HealOptions()
+    val heal: HealOptions = HealOptions(),
+    /** Clone Stamp options. */
+    val clone: CloneOptions = CloneOptions()
+)
+
+enum class CloneSample { CURRENT, CURRENT_AND_BELOW, ALL }
+
+/** Clone Stamp options (Photoshop's options bar and Clone Source panel). */
+data class CloneOptions(
+    /** Keep the source-to-brush distance between strokes; off: every stroke starts at the source. */
+    val aligned: Boolean = true,
+    val sample: CloneSample = CloneSample.CURRENT,
+    /** Build-up per pass, 0..1 (Opacity is the brush strength). */
+    val flow: Float = 1f,
+    val mode: HealBlend = HealBlend.NORMAL,
+    /** Source transform: scale in %, rotation in degrees, flips. */
+    val scaleX: Float = 100f, val scaleY: Float = 100f, val rotation: Float = 0f,
+    val flipH: Boolean = false, val flipV: Boolean = false,
+    /** Show the source over the image; [overlayClipped]: only inside the brush. */
+    val overlay: Boolean = true, val overlayClipped: Boolean = false, val overlayOpacity: Float = 0.45f
 )
 
 enum class HealType { CONTENT_AWARE, PROXIMITY, CREATE_TEXTURE }
@@ -131,6 +150,10 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
     private var brush = RetouchBrush()
     private var cloneDx = 0f
     private var cloneDy = 0f
+    /** Clone: local source position = (a·x + b·y + c, d·x + e·y + f) of the brush position. */
+    private var cloneA = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f)
+    /** Clone: pixels read instead of the layer (Sample: current & below / all layers). */
+    private var cloneRef: IntArray? = null
     private var smudgeBuf: IntArray? = null
     private var smudgeR = 0
     private var lastX = Float.NaN
@@ -155,11 +178,15 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
      */
     fun beginStroke(
         tool: RetouchTool, brush: RetouchBrush, cloneOffsetX: Float = 0f, cloneOffsetY: Float = 0f,
-        selection: ByteArray? = null, selectionStride: Int = width
+        selection: ByteArray? = null, selectionStride: Int = width,
+        /** Clone source mapping (6 values, see [cloneA]); null = the plain offset. */
+        cloneTransform: FloatArray? = null, cloneSource: IntArray? = null
     ) {
         sel = selection; selStride = selectionStride
         this.tool = tool; this.brush = brush
         cloneDx = cloneOffsetX; cloneDy = cloneOffsetY
+        cloneA = cloneTransform?.copyOf() ?: floatArrayOf(1f, 0f, cloneOffsetX, 0f, 1f, cloneOffsetY)
+        cloneRef = cloneSource
         clearTiles()
         smudgeBuf = null
         lastX = Float.NaN; lastY = Float.NaN
@@ -400,14 +427,48 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
 
     private fun cloneDab(cx: Float, cy: Float, r: Float, l: Int, t: Int, rr: Int, b: Int) {
         val op = brush.strength.coerceIn(0.01f, 1f)
+        val o = brush.clone
+        val flow = o.flow.coerceIn(0.01f, 1f)
+        val a = cloneA
+        val plain = a[0] == 1f && a[1] == 0f && a[3] == 0f && a[4] == 1f
+        val ref = cloneRef
         for (y in t..b) for (x in l..rr) {
             val w = wAt(x, y, cx, cy)
             if (w <= 0f) continue
-            val sx = (x + cloneDx).roundToInt(); val sy = (y + cloneDy).roundToInt()
-            if (sx < 0 || sy < 0 || sx >= width || sy >= height) continue
-            val cov = cover(x, y, w * op)
-            pix[y * width + x] = mix(base(x, y), base(sx, sy), cov)
+            val fx = a[0] * (x + 0.5f) + a[1] * (y + 0.5f) + a[2] - 0.5f
+            val fy = a[3] * (x + 0.5f) + a[4] * (y + 0.5f) + a[5] - 0.5f
+            if (fx < -0.5f || fy < -0.5f || fx > width - 0.5f || fy > height - 0.5f) continue
+            val srcC = if (plain) {
+                val sx = fx.roundToInt().coerceIn(0, width - 1); val sy = fy.roundToInt().coerceIn(0, height - 1)
+                if (ref != null) ref[sy * width + sx] else base(sx, sy)
+            } else sampleBilinear(fx, fy, ref)
+            // Opacity caps the stroke; Flow builds up towards it with each pass.
+            val cov = if (flow >= 0.999f) cover(x, y, w * op) else coverFlow(x, y, op, w * flow)
+            val d = base(x, y)
+            val target = if (o.mode == HealBlend.NORMAL || o.mode == HealBlend.REPLACE || (d ushr 24) == 0) srcC
+                else (blendModes(d, srcC, o.mode) and 0x00FFFFFF) or (srcC and 0xFF000000.toInt())
+            pix[y * width + x] = mix(d, target, cov)
         }
+    }
+
+    /** Source colour at a fractional position (scaled / rotated source), from the stroke start. */
+    private fun sampleBilinear(fx: Float, fy: Float, ref: IntArray?): Int {
+        val x0 = kotlin.math.floor(fx).toInt().coerceIn(0, width - 1); val y0 = kotlin.math.floor(fy).toInt().coerceIn(0, height - 1)
+        val x1 = min(x0 + 1, width - 1); val y1 = min(y0 + 1, height - 1)
+        val ax = (fx - x0).coerceIn(0f, 1f); val ay = (fy - y0).coerceIn(0f, 1f)
+        fun at(x: Int, y: Int) = if (ref != null) ref[y * width + x] else base(x, y)
+        return mix(mix(at(x0, y0), at(x1, y0), ax), mix(at(x0, y1), at(x1, y1), ax), ay)
+    }
+
+    /** Flow: each pass moves the coverage [step] of the way to the [cap]. */
+    private fun coverFlow(x: Int, y: Int, cap: Float, step: Float): Float {
+        val key = tileKey(x, y)
+        val arr = coverage[key] ?: (spareCov.removeLastOrNull() ?: ByteArray(tile * tile)).also { markUsed(key); coverage[key] = it }
+        val i = (y % tile) * tile + (x % tile)
+        val old = (arr[i].toInt() and 255) / 255f
+        val v = (old + (cap - old) * step.coerceIn(0f, 1f)).coerceAtMost(cap)
+        if (v > old) { arr[i] = (v * 255f).roundToInt().coerceIn(0, 255).toByte(); return v }
+        return old
     }
 
     // Summed-area tables reused between dabs (premultiplied channels, alpha).
@@ -849,7 +910,7 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
                 val j = y * bw + x
                 if ((m[j].toInt() and 255) == 0) continue
                 val ii = (y + t) * width + x + l
-                pix[ii] = blendHeal(orig[j], pix[ii], opts.mode)
+                pix[ii] = blendModes(orig[j], pix[ii], opts.mode)
             }
         }
         return Rect(l, t, rr + 1, b + 1).apply { union(changed) }
@@ -946,7 +1007,7 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
     }
 
     /** The healed pixel [hv] over the original [o] with a Photoshop blend mode. */
-    private fun blendHeal(o: Int, hv: Int, mode: HealBlend): Int {
+    internal fun blendModes(o: Int, hv: Int, mode: HealBlend): Int {
         val or_ = (o shr 16) and 255; val og = (o shr 8) and 255; val ob = o and 255
         val hr = (hv shr 16) and 255; val hg = (hv shr 8) and 255; val hb = hv and 255
         fun lum(r: Int, g: Int, b: Int) = 0.3f * r + 0.59f * g + 0.11f * b
@@ -1316,4 +1377,20 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
             return (min(255, o) shl 24) or (min(255, r) shl 16) or (min(255, g) shl 8) or min(255, bl)
         }
     }
+}
+
+/** Clone Stamp geometry in document coordinates. */
+object CloneMath {
+    /**
+     * Matrix taking a brush position (document) to the source position it copies from: the
+     * source transform ([o]'s scale, rotation, flips) around the [source] point, the brush
+     * position [anchor] matching it.
+     */
+    fun destToSource(source: android.graphics.PointF, anchor: android.graphics.PointF, o: CloneOptions): android.graphics.Matrix =
+        android.graphics.Matrix().apply {
+            setTranslate(-anchor.x, -anchor.y)
+            postScale(o.scaleX / 100f * (if (o.flipH) -1f else 1f), o.scaleY / 100f * (if (o.flipV) -1f else 1f))
+            postRotate(o.rotation)
+            postTranslate(source.x, source.y)
+        }
 }

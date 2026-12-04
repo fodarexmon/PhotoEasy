@@ -185,6 +185,8 @@ fun CanvasView(
     selectionMask: Bitmap?,
     /** Patch in Destination mode (the preview moves the selected pixels instead of filling it). */
     patchDestination: Boolean = false,
+    /** Clone Stamp overlay: source point, alignment anchor and options (null = no overlay). */
+    cloneOverlay: Triple<PointF, PointF, com.example.engine.CloneOptions>? = null,
     brushSizeDp: Float,
     isPerspectiveActive: Boolean,
     perspectiveCorners: List<PointF>,
@@ -2081,6 +2083,39 @@ fun CanvasView(
                             val other = android.graphics.Path()
                             clip.offset(if (patchDestination) -offX else offX, if (patchDestination) -offY else offY, other)
                             nc.drawPath(other, outline.apply { color = 0xFF22D3EE.toInt() })
+                        }
+                    }
+                    // Clone Stamp overlay: the source, moved / scaled / rotated as it will be copied,
+                    // shown see-through while painting (or only inside the brush).
+                    val cloneComposite = compositeBitmap
+                    if (retouchTool == com.example.engine.RetouchTool.CLONE && cloneOverlay != null &&
+                        cloneComposite != null && !cloneComposite.isRecycled && currentPoints.isNotEmpty()
+                    ) {
+                        val (cSrc, cAnchor, cOpts) = cloneOverlay
+                        val toSource = com.example.engine.CloneMath.destToSource(cSrc, cAnchor, cOpts)
+                        val fromSource = android.graphics.Matrix()
+                        if (toSource.invert(fromSource)) {
+                            val m = android.graphics.Matrix().apply {
+                                setScale(project.width.toFloat() / cloneComposite.width, project.height.toFloat() / cloneComposite.height)
+                                postConcat(fromSource)
+                                postScale(targetDrawW / project.width.toFloat(), targetDrawH / project.height.toFloat())
+                                postTranslate(startX, startY)
+                            }
+                            drawIntoCanvas { c ->
+                                val nc = c.nativeCanvas
+                                val saved = nc.save()
+                                nc.clipRect(startX, startY, startX + targetDrawW, startY + targetDrawH)
+                                if (cOpts.overlayClipped) {
+                                    val lastP = currentPoints.last()
+                                    val cc = Offset(startX + lastP.x / project.width * targetDrawW, startY + lastP.y / project.height * targetDrawH)
+                                    val rr = with(density) { effectiveBrushSizeDp.dp.toPx() } / 2f
+                                    nc.clipPath(android.graphics.Path().apply { addCircle(cc.x, cc.y, rr, android.graphics.Path.Direction.CW) })
+                                }
+                                nc.drawBitmap(cloneComposite, m, android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
+                                    alpha = (cOpts.overlayOpacity.coerceIn(0.05f, 1f) * 255).toInt()
+                                })
+                                nc.restoreToCount(saved)
+                            }
                         }
                     }
                     // Retouch brushes show their result live on the image: only a thin guide line

@@ -1041,6 +1041,9 @@ fun EditorScreen(
                             onSizeChange = { viewModel.setRetouchSize(it) },
                             onBrushChange = { viewModel.setRetouchBrush(it) },
                             onPickSourceChange = { viewModel.setCloneSourcePicking(it) },
+                            cloneSources = uiState.cloneSources.map { it != null },
+                            cloneSlot = uiState.cloneSlot,
+                            onCloneSlot = { viewModel.selectCloneSlot(it) },
                             onSelectArea = {
                                 viewModel.setSelectionTool(SelectionToolType.LASSO)
                                 onToolSelect(ActiveTool.SELECTION)
@@ -1438,6 +1441,8 @@ fun EditorScreen(
                             inpaintSelectionMode = inpaintSelectionMode,
                             selectionMask = selectionMask,
                             patchDestination = uiState.retouchBrush.patch.destination,
+                            cloneOverlay = if (uiState.retouchTool == com.example.engine.RetouchTool.CLONE && uiState.retouchBrush.clone.overlay)
+                                uiState.cloneSourceDoc?.let { src -> uiState.cloneAnchorDoc?.let { an -> Triple(src, an, uiState.retouchBrush.clone) } } else null,
                             brushSizeDp = brushSizeDp,
                             isPerspectiveActive = isPerspectiveActive,
                             perspectiveCorners = perspectiveCorners,
@@ -1564,6 +1569,8 @@ fun EditorScreen(
                             inpaintSelectionMode = inpaintSelectionMode,
                             selectionMask = selectionMask,
                             patchDestination = uiState.retouchBrush.patch.destination,
+                            cloneOverlay = if (uiState.retouchTool == com.example.engine.RetouchTool.CLONE && uiState.retouchBrush.clone.overlay)
+                                uiState.cloneSourceDoc?.let { src -> uiState.cloneAnchorDoc?.let { an -> Triple(src, an, uiState.retouchBrush.clone) } } else null,
                             brushSizeDp = brushSizeDp,
                             isPerspectiveActive = isPerspectiveActive,
                             perspectiveCorners = perspectiveCorners,

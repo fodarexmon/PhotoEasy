@@ -1385,4 +1385,22 @@
     <string name="heal_mode_color">اللون</string>
     <string name="heal_mode_luminosity">الإضاءة</string>
     <string name="heal_hardness">صلابة الفرشاة</string>
+    <string name="clone_sources">المصادر (اختر رقمًا ثم حدّد مصدره)</string>
+    <string name="clone_aligned">محاذاة (Aligned)</string>
+    <string name="clone_aligned_hint">تبقى المسافة بين الفرشاة والمصدر ثابتة بين الضربات.</string>
+    <string name="clone_not_aligned_hint">كل ضربة تبدأ من نقطة المصدر نفسها: لتكرار نفس العنصر في عدة أماكن.</string>
+    <string name="clone_sample">أخذ العينة من</string>
+    <string name="clone_sample_current">الطبقة الحالية</string>
+    <string name="clone_sample_below">الحالية وما تحتها</string>
+    <string name="clone_sample_all">كل الطبقات</string>
+    <string name="clone_flow">التدفق (Flow)</string>
+    <string name="clone_transform">تحويل المصدر</string>
+    <string name="clone_scale">الحجم</string>
+    <string name="clone_rotation">الدوران</string>
+    <string name="clone_flip_h">قلب أفقي</string>
+    <string name="clone_flip_v">قلب رأسي</string>
+    <string name="clone_overlay">إظهار المصدر فوق الصورة</string>
+    <string name="clone_overlay_clipped">داخل الفرشاة فقط</string>
+    <string name="clone_overlay_opacity">شفافية العرض</string>
+    <string name="clone_overlay_hint">أثناء الرسم يظهر المصدر شفافًا في المكان الذي سيُنسخ إليه، فتطابق الحواف بدقة.</string>
 </resources>

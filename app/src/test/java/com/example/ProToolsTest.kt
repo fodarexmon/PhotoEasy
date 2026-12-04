@@ -592,6 +592,43 @@ class ProToolsTest {
     }
 
     @Test
+    fun `clone stamp transforms the source, builds with flow, blends and samples another image`() {
+        val w = 100; val h = 60
+        // Left half: a horizontal ramp (red rises to the right). Right half: grey.
+        fun scene() = RetouchCanvas(w, h, IntArray(w * h) { i -> val x = i % w; if (x < 50) Color.rgb(50 + x * 4, 80, 80) else Color.rgb(128, 128, 128) })
+        // Flipped horizontally: around the brush start (x 75) the copy runs the other way.
+        val c = scene()
+        // Brush position -> source: x' = 25 - (x - 75), y' = y.
+        c.beginStroke(RetouchTool.CLONE, RetouchBrush(hardness = 1f, strength = 1f), cloneTransform = floatArrayOf(-1f, 0f, 100f, 0f, 1f, 0f))
+        c.stroke(floatArrayOf(65f, 30f, 85f, 30f), 6f); c.endStroke()
+        assertTrue("flipped: red falls to the right", Color.red(c.pix[30 * w + 70]) > Color.red(c.pix[30 * w + 80]) + 20)
+        // Scaled 2x: one step at the brush is half a step at the source.
+        val s2 = scene()
+        s2.beginStroke(RetouchTool.CLONE, RetouchBrush(hardness = 1f, strength = 1f), cloneTransform = floatArrayOf(0.5f, 0f, -12.5f, 0f, 0.5f, 15f))
+        s2.stroke(floatArrayOf(65f, 30f, 85f, 30f), 6f); s2.endStroke()
+        val step = Color.red(s2.pix[30 * w + 76]) - Color.red(s2.pix[30 * w + 74])
+        assertTrue("scaled: about 2 per px, got $step", step in 2..6)
+        // Flow 20 %: one pass covers only part of the way.
+        val f = scene()
+        f.beginStroke(RetouchTool.CLONE, RetouchBrush(hardness = 1f, strength = 1f, clone = com.example.engine.CloneOptions(flow = 0.2f)), cloneOffsetX = -50f)
+        f.stroke(floatArrayOf(75f, 30f, 75.5f, 30f), 6f); f.endStroke()
+        val once = Color.red(f.pix[30 * w + 75])
+        assertTrue("flow builds gradually: $once", once in 130..200 && once != 128)
+        // Darken: the light source never brightens the grey.
+        val d = RetouchCanvas(w, h, IntArray(w * h) { i -> if (i % w < 50) Color.WHITE else Color.rgb(128, 128, 128) })
+        d.beginStroke(RetouchTool.CLONE, RetouchBrush(hardness = 1f, strength = 1f, clone = com.example.engine.CloneOptions(mode = com.example.engine.HealBlend.DARKEN)), cloneOffsetX = -50f)
+        d.stroke(floatArrayOf(70f, 30f, 80f, 30f), 6f); d.endStroke()
+        assertEquals(128, Color.red(d.pix[30 * w + 75]))
+        // Sample another image (merged layers) into an empty layer.
+        val ref = IntArray(w * h) { Color.rgb(10, 200, 30) }
+        val e = RetouchCanvas(w, h, IntArray(w * h))
+        e.beginStroke(RetouchTool.CLONE, RetouchBrush(hardness = 1f, strength = 1f), cloneOffsetX = -20f, cloneSource = ref)
+        e.stroke(floatArrayOf(60f, 30f, 61f, 30f), 6f); e.endStroke()
+        assertEquals(Color.rgb(10, 200, 30), e.pix[30 * w + 60])
+        assertEquals(0, Color.alpha(e.pix[5 * w + 5]))
+    }
+
+    @Test
     fun `spot healing removes a spot with every type and keeps the grain with create texture`() {
         val w = 120; val h = 80
         val rnd = java.util.Random(7)

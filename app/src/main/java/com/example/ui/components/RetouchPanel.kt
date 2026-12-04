@@ -76,6 +76,10 @@ fun RetouchPanel(
     onSizeChange: (Float) -> Unit,
     onBrushChange: (RetouchBrush) -> Unit,
     onPickSourceChange: (Boolean) -> Unit,
+    /** Clone Source panel: saved sources (5 slots) and the one in use. */
+    cloneSources: List<Boolean> = List(5) { false },
+    cloneSlot: Int = 0,
+    onCloneSlot: (Int) -> Unit = {},
     onSelectArea: () -> Unit,
     patchSelecting: Boolean = true,
     onPatchSelectingChange: (Boolean) -> Unit = {},
@@ -308,6 +312,7 @@ fun RetouchPanel(
                         fontSize = 11.sp
                     )
                 }
+                CloneOptionsSection(brush.clone, cloneSources, cloneSlot, onCloneSlot) { onBrushChange(brush.copy(clone = it)) }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -461,5 +466,102 @@ private fun HealOptionsSection(o: com.example.engine.HealOptions, onChange: (com
             Switch(checked = o.sampleAllLayers, onCheckedChange = { onChange(o.copy(sampleAllLayers = it)) }, modifier = Modifier.testTag("heal_sample_all"))
         }
         if (o.sampleAllLayers) Text(stringResource(R.string.patch_sample_all_hint), color = Color.Gray, fontSize = 11.sp)
+    }
+}
+
+
+/** Clone Stamp options and the Clone Source panel (slots, source transform, overlay). */
+@Composable
+private fun CloneOptionsSection(
+    o: com.example.engine.CloneOptions, slots: List<Boolean>, slot: Int, onSlot: (Int) -> Unit,
+    onChange: (com.example.engine.CloneOptions) -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        // Sources.
+        Text(stringResource(R.string.clone_sources), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            (0 until 5).forEach { i ->
+                FilterChip(
+                    selected = slot == i, onClick = { onSlot(i) },
+                    label = { Text("${i + 1}" + if (slots.getOrNull(i) == true) " ●" else "", fontSize = 12.sp) },
+                    modifier = Modifier.weight(1f).testTag("clone_slot_$i")
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.clone_aligned), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Switch(checked = o.aligned, onCheckedChange = { onChange(o.copy(aligned = it)) }, modifier = Modifier.testTag("clone_aligned"))
+        }
+        Text(stringResource(if (o.aligned) R.string.clone_aligned_hint else R.string.clone_not_aligned_hint), color = Color.Gray, fontSize = 11.sp)
+        // Sample.
+        Text(stringResource(R.string.clone_sample), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                com.example.engine.CloneSample.CURRENT to R.string.clone_sample_current,
+                com.example.engine.CloneSample.CURRENT_AND_BELOW to R.string.clone_sample_below,
+                com.example.engine.CloneSample.ALL to R.string.clone_sample_all
+            ).forEach { (sm, label) ->
+                FilterChip(selected = o.sample == sm, onClick = { onChange(o.copy(sample = sm)) },
+                    label = { Text(stringResource(label), fontSize = 11.sp, maxLines = 2) },
+                    modifier = Modifier.weight(1f).heightIn(min = 40.dp).testTag("clone_sample_${sm.name.lowercase()}"))
+            }
+        }
+        // Flow and mode.
+        Row(Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.clone_flow), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text("${(o.flow * 100).roundToInt()}%", color = IndigoPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        Slider(value = o.flow, onValueChange = { onChange(o.copy(flow = it.coerceAtLeast(0.01f))) },
+            colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary), modifier = Modifier.height(32.dp))
+        Text(stringResource(R.string.heal_mode), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                com.example.engine.HealBlend.NORMAL to R.string.heal_mode_normal,
+                com.example.engine.HealBlend.DARKEN to R.string.heal_mode_darken, com.example.engine.HealBlend.LIGHTEN to R.string.heal_mode_lighten,
+                com.example.engine.HealBlend.MULTIPLY to R.string.heal_mode_multiply, com.example.engine.HealBlend.SCREEN to R.string.heal_mode_screen,
+                com.example.engine.HealBlend.COLOR to R.string.heal_mode_color, com.example.engine.HealBlend.LUMINOSITY to R.string.heal_mode_luminosity
+            ).forEach { (md, label) ->
+                FilterChip(selected = o.mode == md, onClick = { onChange(o.copy(mode = md)) },
+                    label = { Text(stringResource(label), fontSize = 11.sp) }, modifier = Modifier.testTag("clone_mode_${md.name.lowercase()}"))
+            }
+        }
+        // Source transform.
+        Text(stringResource(R.string.clone_transform), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+        CloneNumberSlider(R.string.clone_scale, o.scaleX, 10f..400f, "%") { v -> onChange(o.copy(scaleX = v, scaleY = v)) }
+        CloneNumberSlider(R.string.clone_rotation, o.rotation, -180f..180f, "°") { v -> onChange(o.copy(rotation = v)) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = o.flipH, onClick = { onChange(o.copy(flipH = !o.flipH)) },
+                label = { Text(stringResource(R.string.clone_flip_h), fontSize = 11.sp) }, modifier = Modifier.weight(1f).testTag("clone_flip_h"))
+            FilterChip(selected = o.flipV, onClick = { onChange(o.copy(flipV = !o.flipV)) },
+                label = { Text(stringResource(R.string.clone_flip_v), fontSize = 11.sp) }, modifier = Modifier.weight(1f).testTag("clone_flip_v"))
+            TextButton(onClick = { onChange(o.copy(scaleX = 100f, scaleY = 100f, rotation = 0f, flipH = false, flipV = false)) }) {
+                Text(stringResource(R.string.warp_reset), fontSize = 11.sp)
+            }
+        }
+        // Overlay.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.clone_overlay), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Switch(checked = o.overlay, onCheckedChange = { onChange(o.copy(overlay = it)) }, modifier = Modifier.testTag("clone_overlay"))
+        }
+        if (o.overlay) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.clone_overlay_clipped), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Switch(checked = o.overlayClipped, onCheckedChange = { onChange(o.copy(overlayClipped = it)) })
+            }
+            CloneNumberSlider(R.string.clone_overlay_opacity, o.overlayOpacity * 100f, 10f..90f, "%") { v -> onChange(o.copy(overlayOpacity = v / 100f)) }
+            Text(stringResource(R.string.clone_overlay_hint), color = Color.Gray, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun CloneNumberSlider(label: Int, value: Float, range: ClosedFloatingPointRange<Float>, unit: String, onChange: (Float) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth()) {
+            Text(stringResource(label), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text("${value.roundToInt()}$unit", color = IndigoPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        Slider(value = value.coerceIn(range), onValueChange = onChange, valueRange = range,
+            colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary), modifier = Modifier.height(32.dp))
     }
 }
