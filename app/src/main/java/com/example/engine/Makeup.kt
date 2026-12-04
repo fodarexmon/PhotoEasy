@@ -485,26 +485,33 @@ object Makeup {
 
         fun eyeliner(e: EyeShape) {
             val lid = resample(e.upperLid, 24)
-            val base = e.width * (0.025f + 0.09f * s.linerThickness / 100f)
-            val outer = lid.mapIndexed { i, q ->
-                val t = i / (lid.size - 1f)
-                if (t < 0.12f) q else add(q, lidNormal(lid, i, up = true), base * (0.25f + 0.75f * t))
-            }
-            val outDir = PointF((e.outer.x - e.inner.x) / e.width.coerceAtLeast(1f), (e.outer.y - e.inner.y) / e.width.coerceAtLeast(1f))
-            val wingK = s.linerWing / 100f
+            val n = lid.indices.map { lidNormal(lid, it, up = true) }
+            // Thickness grows from the inner corner to the outer one; the line also covers the lid
+            // edge itself (a little below it), as real liner sits in the lash line.
+            val base = e.width * (0.03f + 0.12f * s.linerThickness / 100f)
+            val edge = e.width * 0.012f
+            val top = lid.mapIndexed { i, q -> val t = i / (lid.size - 1f); add(q, n[i], base * (0.2f + 0.8f * t)) }
+            val bottom = lid.mapIndexed { i, q -> add(q, n[i], -edge) }
             val shape = ArrayList<PointF>()
-            shape.addAll(lid)
+            shape.addAll(bottom)
+            val wingK = s.linerWing / 100f
             if (wingK > 0f) {
-                val tip = add(add(e.outer, outDir, e.width * 0.32f * wingK), down, -e.width * 0.16f * wingK)
+                // Wing: from the outer corner outwards and up, as wide as the line where it starts.
+                val outDir = PointF((e.outer.x - e.inner.x) / e.width.coerceAtLeast(1f), (e.outer.y - e.inner.y) / e.width.coerceAtLeast(1f))
+                val tip = add(add(e.outer, outDir, e.width * (0.12f + 0.3f * wingK)), down, -e.width * (0.05f + 0.15f * wingK))
                 shape.add(tip)
+                // The wing's upper edge joins the line well before the corner, so the wing is as
+                // thick as the line there instead of a thin sliver.
+                shape.addAll(top.subList(0, (top.size * 0.8f).toInt().coerceIn(1, top.size)).reversed())
+            } else {
+                shape.addAll(top.reversed())
             }
-            shape.addAll(outer.reversed())
             val area = Area(boundsOf(shape), u * 0.02f)
-            val m = area.mask(u * 0.0015f) { c, p -> c.drawPath(path(shape), p) }
+            val m = area.mask(max(0.6f, e.width * 0.012f)) { c, p -> c.drawPath(path(shape), p) }
             val t = lab(s.linerColor)
             val k = s.linerAmount / 100f
             area.apply(m) { w, l ->
-                val a = (w * k * 0.95f).coerceAtMost(1f)
+                val a = (w * k * 1.6f).coerceAtMost(0.97f)
                 l[0] += (t[0] - l[0]) * a; l[1] += (t[1] - l[1]) * a; l[2] += (t[2] - l[2]) * a
             }
         }

@@ -131,6 +131,27 @@ class MakeupTest {
     }
 
     @Test
+    fun eyelinerAloneDrawsALineAndTheWingGrowsOut() {
+        val (b, f) = scene()
+        val plain = Makeup.render(b, listOf(f), listOf(MakeupSettings(linerAmount = 100f, linerThickness = 60f)))
+        // Left eye: inner corner at x = 180, outer at 120. Just above the lid, towards the outer side.
+        val y = (180 - 12 * kotlin.math.sin(Math.PI * 20 / 60)).toInt() - 2
+        val l0 = lab(b.getPixel(140, y))[0]; val l1 = lab(plain.getPixel(140, y))[0]
+        assertTrue("liner alone darkens above the lid $l0 -> $l1", l1 < l0 - 30f)
+        // Thicker liner reaches higher.
+        val thick = Makeup.render(b, listOf(f), listOf(MakeupSettings(linerAmount = 100f, linerThickness = 100f)))
+        val yHigh = y - 3
+        assertTrue("thickness works", lab(thick.getPixel(140, yHigh))[0] < lab(plain.getPixel(140, yHigh))[0] - 10f)
+        // Wing: beyond the outer corner, outwards and a bit up.
+        val winged = Makeup.render(b, listOf(f), listOf(MakeupSettings(linerAmount = 100f, linerThickness = 60f, linerWing = 100f)))
+        val wx = 108; val wy = 171
+        val w0 = lab(plain.getPixel(wx, wy))[0]; val w1 = lab(winged.getPixel(wx, wy))[0]
+        assertTrue("wing reaches past the corner $w0 -> $w1", w1 < w0 - 25f)
+        // And the liner keeps off the eye white.
+        assertTrue(lab(winged.getPixel(150, 184))[0] > lab(b.getPixel(150, 184))[0] - 6f)
+    }
+
+    @Test
     fun mascaraStaysOutsideTheEyeOpening() {
         val (b, f) = scene()
         val out = Makeup.render(b, listOf(f), listOf(MakeupSettings(mascara = 100f, lashLength = 100f)))
