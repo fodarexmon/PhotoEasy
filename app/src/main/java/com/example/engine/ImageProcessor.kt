@@ -995,6 +995,7 @@ object ImageProcessor {
         fun mix(b: Float, d: Float, lo: Float = -100f, hi: Float = 100f) = (b + d * s).coerceIn(lo, hi)
         return base.copy(
             exposure = mix(base.exposure, delta.exposure),
+            brightness = mix(base.brightness, delta.brightness),
             contrast = mix(base.contrast, delta.contrast),
             highlights = mix(base.highlights, delta.highlights),
             shadows = mix(base.shadows, delta.shadows),

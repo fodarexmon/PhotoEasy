@@ -39,13 +39,34 @@ enum class BlendModeType(val displayName: String, val resId: Int, val minApiLeve
     COLOR("Color", R.string.blend_color, 29),
     LUMINOSITY("Luminosity", R.string.blend_luminosity, 29),
     /** base + 2 * layer - 1; computed by PhotoEasy itself (used by frequency separation). */
-    LINEAR_LIGHT("Linear Light", R.string.blend_linear_light, 24);
+    LINEAR_LIGHT("Linear Light", R.string.blend_linear_light, 24),
+    // Computed by PhotoEasy itself (engine/BlendMath), so available on every Android version.
+    DISSOLVE("Dissolve", R.string.blend_dissolve, 24),
+    DARKER_COLOR("Darker Color", R.string.blend_darker_color, 24),
+    LIGHTER_COLOR("Lighter Color", R.string.blend_lighter_color, 24),
+    LINEAR_BURN("Linear Burn", R.string.blend_linear_burn, 24),
+    VIVID_LIGHT("Vivid Light", R.string.blend_vivid_light, 24),
+    PIN_LIGHT("Pin Light", R.string.blend_pin_light, 24),
+    HARD_MIX("Hard Mix", R.string.blend_hard_mix, 24),
+    SUBTRACT("Subtract", R.string.blend_subtract, 24),
+    DIVIDE("Divide", R.string.blend_divide, 24),
+    /** Groups only: the members blend straight into what is under the group. */
+    PASS_THROUGH("Pass Through", R.string.blend_pass_through, 24);
 
     companion object {
-        fun getAvailableModes(): List<BlendModeType> {
-            val currentApi = android.os.Build.VERSION.SDK_INT
-            return values().filter { it.minApiLevel <= currentApi }
-        }
+        /** Photoshop's order, in sections (null = divider). Every mode works on every API level. */
+        val ORDERED: List<BlendModeType?> = listOf(
+            NORMAL, DISSOLVE, null,
+            DARKEN, MULTIPLY, COLOR_BURN, LINEAR_BURN, DARKER_COLOR, null,
+            LIGHTEN, SCREEN, COLOR_DODGE, ADD, LIGHTER_COLOR, null,
+            OVERLAY, SOFT_LIGHT, HARD_LIGHT, VIVID_LIGHT, LINEAR_LIGHT, PIN_LIGHT, HARD_MIX, null,
+            DIFFERENCE, EXCLUSION, SUBTRACT, DIVIDE, null,
+            HUE, SATURATION, COLOR, LUMINOSITY
+        )
+
+        /** Modes offered for a layer ([group]: also Pass Through), Photoshop's order. */
+        fun getAvailableModes(group: Boolean = false): List<BlendModeType> =
+            (if (group) listOf(PASS_THROUGH) else emptyList()) + ORDERED.filterNotNull()
     }
 }
 
@@ -229,13 +250,91 @@ class LayerBefore(val bitmap: Bitmap, val contentWidth: Float, val contentHeight
 data class BlendIf(
     val channel: Int = 0,
     val thisLow0: Float = 0f, val thisLow1: Float = 0f, val thisHigh0: Float = 255f, val thisHigh1: Float = 255f,
+    val underLow0: Float = 0f, val underLow1: Float = 0f, val underHigh0: Float = 255f, val underHigh1: Float = 255f,
+    /**
+     * Every channel's own ranges (grey, R, G, B), all applied together as in Photoshop. Null in
+     * old projects: then only [channel] has the ranges above. When set, the flat values above
+     * mirror the range of [channel] (the one being edited).
+     */
+    val ranges: List<BlendIfRange>? = null
+) {
+    val thisIsDefault: Boolean get() = thisLow1 <= 0f && thisHigh0 >= 255f
+    val underIsDefault: Boolean get() = underLow1 <= 0f && underHigh0 >= 255f
+
+    private fun flat() = BlendIfRange(thisLow0, thisLow1, thisHigh0, thisHigh1, underLow0, underLow1, underHigh0, underHigh1)
+
+    /** The ranges of channel [c] (0 = grey, 1..3 = R, G, B). */
+    fun rangeFor(c: Int): BlendIfRange =
+        ranges?.getOrNull(c) ?: if (c == channel) flat() else BlendIfRange()
+
+    /** All four channels' ranges. */
+    fun all(): List<BlendIfRange> = List(4) { rangeFor(it) }
+
+    /** Channel [c]'s ranges set to [r]; [c] becomes the edited channel. */
+    fun withRange(c: Int, r: BlendIfRange): BlendIf {
+        val list = all().toMutableList().also { it[c] = r }
+        return BlendIf(c, r.thisLow0, r.thisLow1, r.thisHigh0, r.thisHigh1, r.underLow0, r.underLow1, r.underHigh0, r.underHigh1, list)
+    }
+
+    /** The same ranges with [c] chosen for editing. */
+    fun editing(c: Int): BlendIf = withRange(c, rangeFor(c))
+
+    /** True when it hides nothing. */
+    fun isIdentity(): Boolean = all().all { it.isIdentity() }
+
+    /** True when some channel's "underlying" range is set (the image below is needed). */
+    fun needsUnder(): Boolean = all().any { !it.underIsDefault }
+}
+
+/** One channel's Blend If ranges (see [BlendIf]). */
+data class BlendIfRange(
+    val thisLow0: Float = 0f, val thisLow1: Float = 0f, val thisHigh0: Float = 255f, val thisHigh1: Float = 255f,
     val underLow0: Float = 0f, val underLow1: Float = 0f, val underHigh0: Float = 255f, val underHigh1: Float = 255f
 ) {
     val thisIsDefault: Boolean get() = thisLow1 <= 0f && thisHigh0 >= 255f
     val underIsDefault: Boolean get() = underLow1 <= 0f && underHigh0 >= 255f
-    /** True when it hides nothing. */
     fun isIdentity(): Boolean = thisIsDefault && underIsDefault
 }
+
+/**
+ * Layer Style (Photoshop's fx): Drop Shadow, Outer Glow, Inner Glow and Stroke, drawn from the
+ * layer's shape (its pixels' transparency, after its mask). Sizes and distances are in
+ * document pixels; spread / choke are 0..1; angles in degrees (the light's direction).
+ */
+data class LayerStyle(
+    val shadowOn: Boolean = false,
+    val shadowColor: Int = 0xFF000000.toInt(),
+    val shadowOpacity: Float = 0.75f,
+    val shadowAngle: Float = 120f,
+    val shadowDistance: Float = 12f,
+    val shadowSpread: Float = 0f,
+    val shadowSize: Float = 16f,
+    val glowOn: Boolean = false,
+    val glowColor: Int = 0xFFFFFFBE.toInt(),
+    val glowOpacity: Float = 0.75f,
+    val glowSpread: Float = 0f,
+    val glowSize: Float = 20f,
+    val innerGlowOn: Boolean = false,
+    val innerGlowColor: Int = 0xFFFFFFBE.toInt(),
+    val innerGlowOpacity: Float = 0.75f,
+    val innerGlowChoke: Float = 0f,
+    val innerGlowSize: Float = 16f,
+    /** Glow from the centre instead of the edges. */
+    val innerGlowCenter: Boolean = false,
+    val strokeOn: Boolean = false,
+    val strokeColor: Int = 0xFF000000.toInt(),
+    val strokeOpacity: Float = 1f,
+    val strokeSize: Float = 4f,
+    /** [StrokePosition]. */
+    val strokePosition: Int = 0
+) {
+    fun isEmpty(): Boolean = !shadowOn && !glowOn && !innerGlowOn && !strokeOn
+}
+
+object StrokePosition { const val OUTSIDE = 0; const val INSIDE = 1; const val CENTER = 2 }
+
+/** Knockout (Advanced Blending): what the layer punches through to. */
+object Knockout { const val NONE = 0; const val SHALLOW = 1; const val DEEP = 2 }
 
 enum class LayerType {
     IMAGE,
@@ -585,6 +684,14 @@ data class Layer(
     var isCollapsed: Boolean = false,
     /** Photoshop's Blend If (Layer Style > Blending Options). */
     var blendIf: BlendIf = BlendIf(),
+    /** Fill opacity (Photoshop): like opacity, but works inside the blend for the "special eight" modes. */
+    var fillOpacity: Float = 1f,
+    /** Advanced Blending channels the layer may change: bit 0 = R, 1 = G, 2 = B. */
+    var blendChannels: Int = 7,
+    /** [Knockout] mode. */
+    var knockout: Int = 0,
+    /** Layer Style effects (shadow, glows, stroke). */
+    var style: LayerStyle = LayerStyle(),
     /**
      * Smart Object: pixel effects become [smartFilters] (editable, drawn on every render)
      * instead of changing the pixels, and pixel tools ask to rasterize first.

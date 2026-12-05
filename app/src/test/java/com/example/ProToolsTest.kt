@@ -147,6 +147,19 @@ class ProToolsTest {
     }
 
     @Test
+    fun `smart auto brightens a dark photo with a bright lamp instead of darkening it`() {
+        // Dark room, coloured objects, a small very bright lamp (the usual low-light phone photo).
+        val img = scene { x, y, v ->
+            if ((x - 75) * (x - 75) + (y - 18) * (y - 18) < 36) Color.rgb(255, 245, 220)
+            else Color.rgb((10 + v * 0.22).toInt(), (8 + v * 0.18).toInt(), (6 + v * 0.14).toInt())
+        }
+        val (res, out) = corrected(img)
+        assertTrue("brighter: ${medianLuma(out)} vs ${medianLuma(img)}", medianLuma(out) > medianLuma(img) + 35)
+        assertTrue("exposure ${res.delta.exposure}", res.delta.exposure > 30f)
+        assertTrue("no contrast that darkens the shadows: ${res.delta.contrast}", res.delta.contrast <= 0f)
+    }
+
+    @Test
     fun `smart auto removes a colour cast from a neutral scene`() {
         val img = scene { _, _, v -> Color.rgb((v * 0.8).toInt(), (v * 0.9).toInt(), (v * 1.0 + 25).toInt().coerceAtMost(255)) }
         val (res, out) = corrected(img)
@@ -172,11 +185,13 @@ class ProToolsTest {
         val (rs, outSnow) = corrected(snow)
         assertEquals(com.example.engine.SmartAuto.Scene.HIGH_KEY, rs.scene)
         assertTrue("snow not darkened: ${medianLuma(outSnow)} vs ${medianLuma(snow)}", medianLuma(outSnow) >= medianLuma(snow) - 3)
-        // Night: mostly dark with bright lights; may be lifted a little, not turned into day.
+        // Night: mostly dark with bright lights; clearly lifted (the lights do not hold it dark),
+        // but not turned into day.
         val night = scene { x, y, v -> if ((x / 12 + y / 12) % 7 == 0) grey(245) else grey(8 + v / 12) }
         val (rn, outNight) = corrected(night)
         assertEquals(com.example.engine.SmartAuto.Scene.NIGHT, rn.scene)
-        assertTrue("night stays dark: ${medianLuma(outNight)}", medianLuma(outNight) < 70)
+        assertTrue("night lifted: ${medianLuma(outNight)} vs ${medianLuma(night)}", medianLuma(outNight) > medianLuma(night) + 30)
+        assertTrue("night stays a night picture: ${medianLuma(outNight)}", medianLuma(outNight) < 110)
     }
 
     @Test
@@ -473,6 +488,192 @@ class ProToolsTest {
         assertEquals(top.blendIf, loaded)
     }
 
+    // --- Blend modes, Fill, channels, knockout, Pass Through ---------------------------------
+
+    @Test
+    fun `photoshop blend mode formulas`() {
+        val m = com.example.engine.BlendMath
+        val o = FloatArray(3)
+        fun one(mode: com.example.data.model.BlendModeType, d: Float, s: Float, fill: Float = 1f): Float {
+            m.blend(mode, floatArrayOf(d, d, d), floatArrayOf(s, s, s), o, fill); return o[0]
+        }
+        assertEquals(0.2f, one(com.example.data.model.BlendModeType.LINEAR_BURN, 0.5f, 0.7f), 1e-4f)
+        assertEquals(0f, one(com.example.data.model.BlendModeType.LINEAR_BURN, 0.2f, 0.3f), 1e-4f)
+        assertEquals(0.3f, one(com.example.data.model.BlendModeType.SUBTRACT, 0.5f, 0.2f), 1e-4f)
+        assertEquals(1f, one(com.example.data.model.BlendModeType.DIVIDE, 0.6f, 0.3f), 1e-4f)
+        assertEquals(0.5f, one(com.example.data.model.BlendModeType.DIVIDE, 0.25f, 0.5f), 1e-4f)
+        assertEquals(0.4f, one(com.example.data.model.BlendModeType.PIN_LIGHT, 0.8f, 0.2f), 1e-4f)   // min(0.8, 0.4)
+        assertEquals(0.6f, one(com.example.data.model.BlendModeType.PIN_LIGHT, 0.2f, 0.8f), 1e-4f)   // max(0.2, 0.6)
+        assertEquals(1f, one(com.example.data.model.BlendModeType.HARD_MIX, 0.6f, 0.5f), 0f)
+        assertEquals(0f, one(com.example.data.model.BlendModeType.HARD_MIX, 0.4f, 0.5f), 0f)
+        // Vivid Light: burn below half, dodge above.
+        assertEquals(0f, one(com.example.data.model.BlendModeType.VIVID_LIGHT, 0.4f, 0.2f), 1e-4f)    // burn(0.4, 0.4) = 1 - 0.6/0.4 -> 0
+        assertEquals(0.8f, one(com.example.data.model.BlendModeType.VIVID_LIGHT, 0.4f, 0.75f), 1e-4f) // dodge(0.4, 0.5) = 0.8
+        // Darker / Lighter Color pick a whole colour by luminosity.
+        m.blend(com.example.data.model.BlendModeType.DARKER_COLOR, floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 0f, 1f), o)
+        assertEquals(listOf(0f, 0f, 1f), o.toList())
+        m.blend(com.example.data.model.BlendModeType.LIGHTER_COLOR, floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 0f, 1f), o)
+        assertEquals(listOf(1f, 0f, 0f), o.toList())
+        // Every mode is offered on every Android version, groups also get Pass Through.
+        assertTrue(com.example.data.model.BlendModeType.getAvailableModes().containsAll(listOf(com.example.data.model.BlendModeType.SOFT_LIGHT, com.example.data.model.BlendModeType.DISSOLVE, com.example.data.model.BlendModeType.HARD_MIX, com.example.data.model.BlendModeType.DIVIDE)))
+        assertFalse(com.example.data.model.BlendModeType.PASS_THROUGH in com.example.data.model.BlendModeType.getAvailableModes())
+        assertEquals(com.example.data.model.BlendModeType.PASS_THROUGH, com.example.data.model.BlendModeType.getAvailableModes(group = true).first())
+    }
+
+    @Test
+    fun `fill differs from opacity for the special eight and channels limit the blend`() {
+        val m = com.example.engine.BlendMath
+        val back = Color.rgb(100, 100, 100)
+        val lay = solid(2, 2, Color.rgb(100, 100, 100))
+        // Normal: Fill works like opacity.
+        val t1 = solid(2, 2, Color.BLACK)
+        m.compose(t1, solid(2, 2, Color.WHITE), com.example.data.model.BlendModeType.NORMAL, 1f, fill = 0.5f)
+        assertEquals(128f, (Color.red(t1.getPixel(0, 0))).toFloat(), 1f)
+        // Linear Dodge (Add): Fill 50% fades the layer to black (its neutral), not to transparent.
+        val byFill = solid(2, 2, back); m.compose(byFill, lay, com.example.data.model.BlendModeType.ADD, 1f, fill = 0.5f)
+        val byOpacity = solid(2, 2, back); m.compose(byOpacity, lay, com.example.data.model.BlendModeType.ADD, 0.5f)
+        assertEquals(150f, (Color.red(byFill.getPixel(0, 0))).toFloat(), 1f)     // 100 + 100*0.5
+        assertEquals(150f, (Color.red(byOpacity.getPixel(0, 0))).toFloat(), 1f)  // same for Add
+        // Color Burn: opacity 50% mixes the burned result back, Fill 50% burns with a lighter layer.
+        val cbFill = solid(2, 2, back); m.compose(cbFill, lay, com.example.data.model.BlendModeType.COLOR_BURN, 1f, fill = 0.5f)
+        val cbOpacity = solid(2, 2, back); m.compose(cbOpacity, lay, com.example.data.model.BlendModeType.COLOR_BURN, 0.5f)
+        assertNotEquals(Color.red(cbFill.getPixel(0, 0)), Color.red(cbOpacity.getPixel(0, 0)))
+        // Fill 0 in Normal: nothing changes.
+        val none = solid(2, 2, back); m.compose(none, solid(2, 2, Color.RED), com.example.data.model.BlendModeType.NORMAL, 1f, fill = 0f)
+        assertEquals(back, none.getPixel(0, 0))
+        // Channels G and B only: red keeps the backdrop.
+        val ch = solid(2, 2, Color.rgb(10, 10, 10)); m.compose(ch, solid(2, 2, Color.WHITE), com.example.data.model.BlendModeType.NORMAL, 1f, channels = 0b110)
+        assertEquals(Color.rgb(10, 255, 255), ch.getPixel(0, 0))
+        // Dissolve: pixels are either fully the layer or the backdrop.
+        val dis = solid(20, 20, Color.BLACK); m.compose(dis, solid(20, 20, Color.WHITE), com.example.data.model.BlendModeType.DISSOLVE, 0.5f)
+        var white = 0
+        for (y in 0 until 20) for (x in 0 until 20) {
+            val r = Color.red(dis.getPixel(x, y)); assertTrue(r == 0 || r == 255); if (r == 255) white++
+        }
+        assertTrue(white in 120..280)
+    }
+
+    @Test
+    fun `blend if keeps a separate range for each channel`() {
+        val b0 = com.example.data.model.BlendIf()
+        val red = com.example.data.model.BlendIfRange(thisHigh0 = 200f, thisHigh1 = 200f)
+        val grey = com.example.data.model.BlendIfRange(thisLow0 = 30f, thisLow1 = 30f)
+        val b = b0.withRange(1, red).withRange(0, grey)
+        assertEquals(red, b.rangeFor(1))
+        assertEquals(grey, b.rangeFor(0))
+        assertEquals(0, b.channel)
+        // Switching the edited channel keeps both ranges.
+        assertEquals(red, b.editing(2).rangeFor(1))
+        // Red 255 pixel: hidden by the red range; dark pixel: hidden by the grey range; mid grey shows.
+        val px = intArrayOf(Color.RED, Color.rgb(10, 10, 10), Color.rgb(120, 120, 120))
+        com.example.engine.BlendIfEngine.applyPixels(px, null, b)
+        assertEquals(0, Color.alpha(px[0]))
+        assertEquals(0, Color.alpha(px[1]))
+        assertEquals(255, Color.alpha(px[2]))
+    }
+
+    @Test
+    fun `pass through groups blend their members into the image below`() {
+        val w = 4; val h = 4
+        fun img(id: String, c: Int, parent: String? = null, mode: com.example.data.model.BlendModeType = com.example.data.model.BlendModeType.NORMAL) =
+            Layer(id = id, name = id, type = LayerType.IMAGE, bitmap = solid(w, h, c), contentWidth = w.toFloat(), contentHeight = h.toFloat(),
+                parentId = parent, blendMode = mode)
+        fun render(groupMode: com.example.data.model.BlendModeType): Int {
+            val layers = mutableListOf(
+                img("bg", Color.rgb(200, 200, 200)),
+                img("m", Color.rgb(128, 128, 128), parent = "g", mode = com.example.data.model.BlendModeType.MULTIPLY),
+                Layer(id = "g", name = "g", type = LayerType.GROUP, blendMode = groupMode)
+            )
+            return runBlocking { com.example.engine.LayerRenderer.renderCompositeCanvas(context, layers, w, h, includeBackground = false) }.getPixel(1, 1)
+        }
+        // Pass Through: the member multiplies the background (200 * 128 / 255 ~ 100).
+        assertEquals(100f, (Color.red(render(com.example.data.model.BlendModeType.PASS_THROUGH))).toFloat(), 2f)
+        // Normal group: the member is blended inside the group alone, so it shows as it is.
+        assertEquals(128f, (Color.red(render(com.example.data.model.BlendModeType.NORMAL))).toFloat(), 2f)
+    }
+
+    @Test
+    fun `deep knockout with zero fill reveals the bottom layer and options persist`() {
+        val w = 4; val h = 4
+        val bg = Layer(id = "bg", name = "bg", type = LayerType.IMAGE, bitmap = solid(w, h, Color.BLUE), contentWidth = 4f, contentHeight = 4f)
+        val mid = Layer(id = "mid", name = "mid", type = LayerType.IMAGE, bitmap = solid(w, h, Color.GREEN), contentWidth = 4f, contentHeight = 4f)
+        val hole = Layer(id = "hole", name = "hole", type = LayerType.IMAGE, bitmap = solid(w, h, Color.RED), contentWidth = 4f, contentHeight = 4f,
+            fillOpacity = 0f, knockout = com.example.data.model.Knockout.DEEP, blendChannels = 7)
+        val out = runBlocking { com.example.engine.LayerRenderer.renderCompositeCanvas(context, listOf(bg, mid, hole), w, h, includeBackground = false) }
+        assertEquals(Color.BLUE, out.getPixel(1, 1))
+        // No knockout and Fill 0: the green layer stays.
+        hole.knockout = 0
+        val out2 = runBlocking { com.example.engine.LayerRenderer.renderCompositeCanvas(context, listOf(bg, mid, hole), w, h, includeBackground = false) }
+        assertEquals(Color.GREEN, out2.getPixel(1, 1))
+        // Saved with the project.
+        hole.knockout = com.example.data.model.Knockout.SHALLOW
+        hole.blendChannels = 0b101
+        hole.blendIf = com.example.data.model.BlendIf().withRange(3, com.example.data.model.BlendIfRange(underLow0 = 40f, underLow1 = 90f))
+        val repo = ProjectRepository(context)
+        val proj = Project(id = "blendopts_proj", name = "BO", width = w, height = h)
+        proj.layers.addAll(listOf(bg, mid, hole))
+        runBlocking { assertTrue(repo.saveProject(proj)) }
+        val l = runBlocking { repo.getProjectById("blendopts_proj") }!!.layers.first { it.id == "hole" }
+        assertEquals(0f, l.fillOpacity, 0.001f)
+        assertEquals(0b101, l.blendChannels)
+        assertEquals(com.example.data.model.Knockout.SHALLOW, l.knockout)
+        assertEquals(hole.blendIf, l.blendIf)
+    }
+
+    // --- Layer Style (fx) ------------------------------------------------------------------
+
+    @Test
+    fun `layer style draws stroke, drop shadow and inner glow on any layer and is saved`() {
+        val w = 40; val h = 40
+        fun square(): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            for (y in 10 until 30) for (x in 10 until 30) setPixel(x, y, Color.RED)
+        }
+        val bg = Layer(id = "bg", name = "bg", type = LayerType.IMAGE, bitmap = solid(w, h, Color.WHITE), contentWidth = 40f, contentHeight = 40f)
+        val sq = Layer(id = "sq", name = "sq", type = LayerType.IMAGE, bitmap = square(), contentWidth = 40f, contentHeight = 40f)
+        fun render() = runBlocking { com.example.engine.LayerRenderer.renderCompositeCanvas(context, listOf(bg, sq), w, h, includeBackground = false) }
+        // Outside stroke.
+        sq.style = com.example.data.model.LayerStyle(strokeOn = true, strokeSize = 3f, strokeColor = Color.BLACK)
+        var out = render()
+        assertEquals(Color.BLACK, out.getPixel(8, 20))
+        assertEquals(Color.RED, out.getPixel(20, 20))
+        assertEquals(Color.WHITE, out.getPixel(4, 20))
+        // Fill 0: the layer is hollow, the stroke stays.
+        sq.fillOpacity = 0f
+        out = render()
+        assertEquals(Color.WHITE, out.getPixel(20, 20))
+        assertEquals(Color.BLACK, out.getPixel(8, 20))
+        sq.fillOpacity = 1f
+        // Drop shadow, light from above: the shadow falls below the square only.
+        sq.style = com.example.data.model.LayerStyle(shadowOn = true, shadowAngle = 90f, shadowDistance = 5f, shadowSize = 0f, shadowOpacity = 1f)
+        out = render()
+        assertEquals(Color.BLACK, out.getPixel(20, 33))
+        assertEquals(Color.WHITE, out.getPixel(20, 7))
+        assertEquals(Color.RED, out.getPixel(20, 20))
+        // Inner glow (edge): the edges get lighter than the middle.
+        sq.style = com.example.data.model.LayerStyle(innerGlowOn = true, innerGlowColor = Color.WHITE, innerGlowSize = 6f, innerGlowOpacity = 1f)
+        out = render()
+        assertTrue(Color.green(out.getPixel(10, 20)) > Color.green(out.getPixel(20, 20)) + 30)
+        // Saved with the project.
+        sq.style = com.example.data.model.LayerStyle(shadowOn = true, shadowAngle = 45f, strokeOn = true, strokeSize = 7f,
+            strokePosition = com.example.data.model.StrokePosition.CENTER, glowOn = true, glowColor = Color.CYAN, innerGlowCenter = true)
+        val repo = ProjectRepository(context)
+        val proj = Project(id = "fx_proj", name = "FX", width = w, height = h)
+        proj.layers.addAll(listOf(bg, sq))
+        runBlocking { assertTrue(repo.saveProject(proj)) }
+        assertEquals(sq.style, runBlocking { repo.getProjectById("fx_proj") }!!.layers.first { it.id == "sq" }.style)
+    }
+
+    @Test
+    fun `distance transform is exact`() {
+        val w = 30; val h = 20
+        val t = BooleanArray(w * h); t[5 * w + 7] = true; t[15 * w + 25] = true
+        val d = com.example.engine.LayerStyles.distance(t, w, h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val e = minOf(kotlin.math.hypot((x - 7).toDouble(), (y - 5).toDouble()), kotlin.math.hypot((x - 25).toDouble(), (y - 15).toDouble()))
+            assertEquals(e.toFloat(), d[y * w + x], 1e-3f)
+        }
+    }
+
     // --- Text effects -----------------------------------------------------------------------
 
     @Test
@@ -589,6 +790,160 @@ class ProToolsTest {
         // The blob is gone and the colour follows the local gradient (red ~125 there), not the source (~165).
         assertTrue("red ${Color.red(p)}", Color.red(p) in 110..140)
         assertEquals(120.0, Color.green(p).toDouble(), 6.0)
+    }
+
+    @Test
+    fun `clone stamp transforms the source, builds with flow, blends and samples another image`() {
+        val w = 100; val h = 60
+        // Left half: a horizontal ramp (red rises to the right). Right half: grey.
+        fun scene() = RetouchCanvas(w, h, IntArray(w * h) { i -> val x = i % w; if (x < 50) Color.rgb(50 + x * 4, 80, 80) else Color.rgb(128, 128, 128) })
+        // Flipped horizontally: around the brush start (x 75) the copy runs the other way.
+        val c = scene()
+        // Brush position -> source: x' = 25 - (x - 75), y' = y.
+        c.beginStroke(RetouchTool.CLONE, RetouchBrush(hardness = 1f, strength = 1f), cloneTransform = floatArrayOf(-1f, 0f, 100f, 0f, 1f, 0f))
+        c.stroke(floatArrayOf(65f, 30f, 85f, 30f), 6f); c.endStroke()
+        assertTrue("flipped: red falls to the right", Color.red(c.pix[30 * w + 70]) > Color.red(c.pix[30 * w + 80]) + 20)
+        // Scaled 2x: one step at the brush is half a step at the source.
+        val s2 = scene()
+        s2.beginStroke(RetouchTool.CLONE, RetouchBrush(hardness = 1f, strength = 1f), cloneTransform = floatArrayOf(0.5f, 0f, -12.5f, 0f, 0.5f, 15f))
+        s2.stroke(floatArrayOf(65f, 30f, 85f, 30f), 6f); s2.endStroke()
+        val step = Color.red(s2.pix[30 * w + 76]) - Color.red(s2.pix[30 * w + 74])
+        assertTrue("scaled: about 2 per px, got $step", step in 2..6)
+        // Flow 20 %: one pass covers only part of the way.
+        val f = scene()
+        f.beginStroke(RetouchTool.CLONE, RetouchBrush(hardness = 1f, strength = 1f, clone = com.example.engine.CloneOptions(flow = 0.2f)), cloneOffsetX = -50f)
+        f.stroke(floatArrayOf(75f, 30f, 75.5f, 30f), 6f); f.endStroke()
+        val once = Color.red(f.pix[30 * w + 75])
+        assertTrue("flow builds gradually: $once", once in 130..200 && once != 128)
+        // Darken: the light source never brightens the grey.
+        val d = RetouchCanvas(w, h, IntArray(w * h) { i -> if (i % w < 50) Color.WHITE else Color.rgb(128, 128, 128) })
+        d.beginStroke(RetouchTool.CLONE, RetouchBrush(hardness = 1f, strength = 1f, clone = com.example.engine.CloneOptions(mode = com.example.engine.HealBlend.DARKEN)), cloneOffsetX = -50f)
+        d.stroke(floatArrayOf(70f, 30f, 80f, 30f), 6f); d.endStroke()
+        assertEquals(128, Color.red(d.pix[30 * w + 75]))
+        // Sample another image (merged layers) into an empty layer.
+        val ref = IntArray(w * h) { Color.rgb(10, 200, 30) }
+        val e = RetouchCanvas(w, h, IntArray(w * h))
+        e.beginStroke(RetouchTool.CLONE, RetouchBrush(hardness = 1f, strength = 1f), cloneOffsetX = -20f, cloneSource = ref)
+        e.stroke(floatArrayOf(60f, 30f, 61f, 30f), 6f); e.endStroke()
+        assertEquals(Color.rgb(10, 200, 30), e.pix[30 * w + 60])
+        assertEquals(0, Color.alpha(e.pix[5 * w + 5]))
+    }
+
+    @Test
+    fun `spot healing removes a spot with every type and keeps the grain with create texture`() {
+        val w = 120; val h = 80
+        val rnd = java.util.Random(7)
+        fun scene() = RetouchCanvas(w, h, IntArray(w * h) { val n = rnd.nextInt(21) - 10; Color.rgb(170 + n, 140 + n, 120 + n) }).also { c ->
+            for (y in 36..44) for (x in 56..64) c.pix[y * w + x] = Color.rgb(60, 30, 30)
+        }
+        for (type in com.example.engine.HealType.values()) {
+            val c = scene()
+            assertNotNull("$type", c.heal(floatArrayOf(60f, 40f, 60.5f, 40f), 9f, opts = com.example.engine.HealOptions(type = type)))
+            val p = c.pix[40 * w + 60]
+            assertTrue("$type removed the spot: ${Integer.toHexString(p)}", Color.red(p) > 130)
+        }
+        // Create Texture keeps grain (not a flat fill).
+        val c = scene()
+        c.heal(floatArrayOf(60f, 40f, 60.5f, 40f), 9f, opts = com.example.engine.HealOptions(type = com.example.engine.HealType.CREATE_TEXTURE))
+        val vals = (56..64).map { Color.red(c.pix[40 * w + it]) }
+        assertTrue("grain kept: $vals", vals.max() - vals.min() >= 4)
+    }
+
+    @Test
+    fun `spot healing blend modes and long strokes`() {
+        val w = 160; val h = 60
+        val grey = Color.rgb(150, 150, 150)
+        // Darken never makes a pixel lighter than it was.
+        val c = RetouchCanvas(w, h, IntArray(w * h) { grey })
+        for (y in 25..35) for (x in 75..85) c.pix[y * w + x] = Color.rgb(90, 90, 90)
+        c.heal(floatArrayOf(80f, 30f, 80.5f, 30f), 8f, opts = com.example.engine.HealOptions(type = com.example.engine.HealType.PROXIMITY, mode = com.example.engine.HealBlend.DARKEN))
+        assertTrue(Color.red(c.pix[30 * w + 80]) <= 90)
+        val l = RetouchCanvas(w, h, IntArray(w * h) { grey })
+        for (y in 25..35) for (x in 75..85) l.pix[y * w + x] = Color.rgb(90, 90, 90)
+        l.heal(floatArrayOf(80f, 30f, 80.5f, 30f), 8f, opts = com.example.engine.HealOptions(type = com.example.engine.HealType.PROXIMITY, mode = com.example.engine.HealBlend.LIGHTEN))
+        assertTrue(Color.red(l.pix[30 * w + 80]) > 130)
+        // A long dark line across a background that changes from left to right.
+        val bg = { x: Int -> Color.rgb(60 + x, 120, 200 - x) }
+        val s = RetouchCanvas(w, h, IntArray(w * h) { i -> bg(i % w) })
+        for (x in 10..150) for (y in 29..31) s.pix[y * w + x] = Color.BLACK
+        assertNotNull(s.heal(floatArrayOf(10f, 30f, 80f, 30f, 150f, 30f), 4f, opts = com.example.engine.HealOptions(type = com.example.engine.HealType.PROXIMITY)))
+        listOf(30, 80, 130).forEach { x ->
+            val p = s.pix[30 * w + x]; val want = bg(x)
+            assertTrue("x=$x ${Integer.toHexString(p)} want ${Integer.toHexString(want)}",
+                kotlin.math.abs(Color.red(p) - Color.red(want)) < 20 && kotlin.math.abs(Color.blue(p) - Color.blue(want)) < 20)
+        }
+    }
+
+    @Test
+    fun `large patch matches the gradient in its middle too`() {
+        // A big selection: the colour correction must reach its centre (no flat average there).
+        val w = 600; val h = 300
+        // Curved gradient: the edge differences vary along the selection.
+        val c = RetouchCanvas(w, h, IntArray(w * h) { i -> val x = i % w; Color.rgb(40 + 200 * x * x / (w * w), 100, 100) })
+        val mask = ByteArray(w * h)
+        for (y in 20..280) for (x in 40..300) mask[y * w + x] = 255.toByte()
+        for (y in 100..200) for (x in 120..220) c.pix[y * w + x] = Color.BLACK
+        assertNotNull(c.patch(mask, w, 260, 0))
+        // Expected red at x along the gradient.
+        listOf(60, 170, 280).forEach { x ->
+            val want = 40 + 200 * x * x / (w * w)
+            val got = Color.red(c.pix[150 * w + x])
+            assertTrue("x=$x red $got, want ~$want", kotlin.math.abs(got - want) <= 12)
+        }
+    }
+
+    @Test
+    fun `patch destination copies the selection and transparent keeps the tones`() {
+        val w = 120; val h = 60
+        val grey = Color.rgb(120, 120, 120)
+        // Stripes in the selected area (x 10..30) on flat grey.
+        val c = RetouchCanvas(w, h, IntArray(w * h) { grey })
+        for (y in 10..50) for (x in 10..30) c.pix[y * w + x] = if (x % 4 < 2) Color.rgb(200, 200, 200) else Color.rgb(40, 40, 40)
+        val mask = ByteArray(w * h)
+        for (y in 10..50) for (x in 10..30) mask[y * w + x] = 255.toByte()
+        assertNotNull(c.patch(mask, w, 60, 0, opts = com.example.engine.PatchOptions(destination = true)))
+        fun spread(x0: Int) = (x0..x0 + 8).map { Color.red(c.pix[30 * w + it]) }.let { it.max() - it.min() }
+        assertTrue("stripes copied to the destination: ${spread(74)}", spread(74) > 60)
+        assertTrue("source kept: ${spread(14)}", spread(14) > 60)
+        // Transparent: dark destination keeps its darkness, gets the texture.
+        val d = RetouchCanvas(w, h, IntArray(w * h) { i -> if (i % w < 60) Color.rgb(40, 40, 40) else Color.rgb(200, 200, 200) })
+        for (y in 0 until h) for (x in 60 until w) d.pix[y * w + x] = if (x % 4 < 2) Color.rgb(230, 230, 230) else Color.rgb(170, 170, 170)
+        val m2 = ByteArray(w * h)
+        for (y in 15..45) for (x in 15..45) m2[y * w + x] = 255.toByte()
+        assertNotNull(d.patch(m2, w, 60, 0, opts = com.example.engine.PatchOptions(transparent = true)))
+        val mid = (26..34).map { Color.red(d.pix[30 * w + it]) }
+        assertTrue("tone kept dark: ${mid.average()}", mid.average() < 90)
+        assertTrue("texture added: $mid", mid.max() - mid.min() > 15)
+    }
+
+    @Test
+    fun `patch samples all layers into an empty layer and warns at the edge`() {
+        val w = 80; val h = 40
+        val ref = IntArray(w * h) { i -> Color.rgb(50 + (i % w), 90, 130) }
+        val empty = IntArray(w * h)
+        val c = RetouchCanvas(w, h, empty)
+        val mask = ByteArray(w * h)
+        for (y in 10..30) for (x in 10..25) mask[y * w + x] = 255.toByte()
+        assertNotNull(c.patch(mask, w, 30, 0, ref = ref))
+        val p = empty[20 * w + 18]
+        assertEquals(255, Color.alpha(p))
+        assertEquals(90.0, Color.green(p).toDouble(), 6.0)
+        assertEquals(0, Color.alpha(empty[2 * w + 2]))
+        assertTrue(!c.lastPatchClipped)
+        c.patch(mask, w, 70, 0, ref = ref)
+        assertTrue("source past the right edge", c.lastPatchClipped)
+    }
+
+    @Test
+    fun `content aware patch removes the blob`() {
+        val w = 120; val h = 80
+        val c = RetouchCanvas(w, h, IntArray(w * h) { i -> val x = i % w; val y = i / w; if ((x / 6 + y / 6) % 2 == 0) Color.rgb(150, 160, 170) else Color.rgb(130, 140, 150) })
+        for (y in 30..45) for (x in 20..35) c.pix[y * w + x] = Color.RED
+        val mask = ByteArray(w * h)
+        for (y in 26..49) for (x in 16..39) mask[y * w + x] = 255.toByte()
+        assertNotNull(c.patch(mask, w, 60, 0, opts = com.example.engine.PatchOptions(contentAware = true)))
+        val p = c.pix[38 * w + 28]
+        assertTrue("red gone: ${Integer.toHexString(p)}", Color.red(p) < 200 && Color.green(p) > 100)
     }
 
     // --- Fill (paint bucket) ------------------------------------------------------------------

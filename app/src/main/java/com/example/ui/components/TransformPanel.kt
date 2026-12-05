@@ -74,6 +74,8 @@ fun TransformPanel(
     documentHeight: Int = 1000,
     mode: String = "FREE",
     onModeChange: (String) -> Unit = {},
+    /** Opens Warp (grid and shapes) for the layer; null hides the button. */
+    onOpenWarp: (() -> Unit)? = null,
     pivot: Int = 4,
     onPivotChange: (Int) -> Unit = {},
     fromCenter: Boolean = false,
@@ -146,6 +148,12 @@ fun TransformPanel(
             fontSize = 11.sp,
             modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
         )
+        if (onOpenWarp != null) {
+            OutlinedButton(
+                onClick = onOpenWarp,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(bottom = 4.dp).testTag("btn_open_warp")
+            ) { Text(stringResource(R.string.warp_open), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+        }
         if (mode == "DISTORT") {
             Text(
                 stringResource(R.string.transform_distort_vs_perspective_hint),

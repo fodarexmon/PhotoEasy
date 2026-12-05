@@ -382,6 +382,7 @@ fun EditorScreen(
     val maskBrushOpacity = uiState.maskBrushOpacity
     // Blend If dialog for the selected layer.
     var showBlendIf by remember { mutableStateOf(false) }
+    var showLayerStyle by remember { mutableStateOf(false) }
     // Smart filter being edited: (layer id, filter id).
     var editingSmartFilter by remember { mutableStateOf<Pair<String, String>?>(null) }
     val layerActions = com.example.ui.components.LayerPanelActions(
@@ -413,6 +414,8 @@ fun EditorScreen(
         onFlatten = { viewModel.flattenImage() },
         onAlign = { viewModel.alignLayers(com.example.ui.viewmodel.EditorViewModel.LayerAlign.values()[it]) },
         onBlendIf = { showBlendIf = true },
+        onLayerStyle = { showLayerStyle = true },
+        onInvertColors = { if (viewModel.requireRasterized { viewModel.invertLayerColors() }) viewModel.invertLayerColors() },
         onEditAdjustment = { idx -> viewModel.selectLayer(idx); onToolSelect(ActiveTool.ADJUST) },
         onConvertToSmartObject = { viewModel.convertToSmartObject() },
         onRasterize = { viewModel.rasterizeSmartObject() },
@@ -433,6 +436,7 @@ fun EditorScreen(
     // Edit > Fill (1) / Edit > Stroke (2) dialog for the selection, 0 = closed.
     var selectionFillStroke by remember { mutableIntStateOf(0) }
     var showLiquify by remember { mutableStateOf(false) }
+    var showWarp by remember { mutableStateOf(false) }
     var liquifyFaceTab by remember { mutableStateOf(false) }
     var showFrequencySeparation by remember { mutableStateOf(false) }
     var compareOriginal by remember { mutableStateOf(false) }
@@ -955,6 +959,7 @@ fun EditorScreen(
                                 onOpenLiquify = { if (viewModel.canLiquifySelectedLayer() && viewModel.requireRasterized { liquifyFaceTab = false; showLiquify = true }) { liquifyFaceTab = false; showLiquify = true } },
                                 onOpenFaceLiquify = { if (viewModel.canLiquifySelectedLayer() && viewModel.requireRasterized { liquifyFaceTab = true; showLiquify = true }) { liquifyFaceTab = true; showLiquify = true } },
                                 onOpenAiColorize = { viewModel.openAiColorize() },
+                                onOpenMakeup = { if (viewModel.canLiquifySelectedLayer() && viewModel.requireRasterized { viewModel.openMakeup() }) viewModel.openMakeup() },
                                 onOpenFrequencySeparation = { if (viewModel.canLiquifySelectedLayer() && viewModel.requireRasterized { showFrequencySeparation = true }) showFrequencySeparation = true },
                                 hasSelection = hasActiveSelectionCached,
                                 onSmoothSelection = { viewModel.smoothSelectionOnLayer() },
@@ -1038,6 +1043,9 @@ fun EditorScreen(
                             onSizeChange = { viewModel.setRetouchSize(it) },
                             onBrushChange = { viewModel.setRetouchBrush(it) },
                             onPickSourceChange = { viewModel.setCloneSourcePicking(it) },
+                            cloneSources = uiState.cloneSources.map { it != null },
+                            cloneSlot = uiState.cloneSlot,
+                            onCloneSlot = { viewModel.selectCloneSlot(it) },
                             onSelectArea = {
                                 viewModel.setSelectionTool(SelectionToolType.LASSO)
                                 onToolSelect(ActiveTool.SELECTION)
@@ -1156,6 +1164,9 @@ fun EditorScreen(
                                 documentHeight = project.height,
                                 mode = transformMode,
                                 onModeChange = onTransformModeChange,
+                                onOpenWarp = if (layer.type == com.example.data.model.LayerType.IMAGE) ({
+                                    if (viewModel.canWarpSelectedLayer() && viewModel.requireRasterized { showWarp = true }) showWarp = true
+                                }) else null,
                                 pivot = transformPivot,
                                 onPivotChange = onTransformPivotChange,
                                 fromCenter = transformFromCenter,
@@ -1224,6 +1235,9 @@ fun EditorScreen(
                             },
                             onOpacityCommit = onCommitHistoryState,
                             onBlendModeChange = onBlendModeChange,
+                            onFillChange = { f -> onUpdateLayerTransient { l -> l.fillOpacity = f } },
+                            onBlendModePreview = { m -> onUpdateLayerTransient { l -> l.blendMode = m } },
+                            onBlendModeCommit = onCommitHistoryState,
                             onToggleVisibility = onToggleVisibility,
                             onToggleLock = onToggleLock,
                             onMoveUp = onMoveUp,
@@ -1431,6 +1445,9 @@ fun EditorScreen(
                             activeSelectionTool = activeSelectionTool,
                             inpaintSelectionMode = inpaintSelectionMode,
                             selectionMask = selectionMask,
+                            patchDestination = uiState.retouchBrush.patch.destination,
+                            cloneOverlay = if (uiState.retouchTool == com.example.engine.RetouchTool.CLONE && uiState.retouchBrush.clone.overlay)
+                                uiState.cloneSourceDoc?.let { src -> uiState.cloneAnchorDoc?.let { an -> Triple(src, an, uiState.retouchBrush.clone) } } else null,
                             brushSizeDp = brushSizeDp,
                             isPerspectiveActive = isPerspectiveActive,
                             perspectiveCorners = perspectiveCorners,
@@ -1556,6 +1573,9 @@ fun EditorScreen(
                             activeSelectionTool = activeSelectionTool,
                             inpaintSelectionMode = inpaintSelectionMode,
                             selectionMask = selectionMask,
+                            patchDestination = uiState.retouchBrush.patch.destination,
+                            cloneOverlay = if (uiState.retouchTool == com.example.engine.RetouchTool.CLONE && uiState.retouchBrush.clone.overlay)
+                                uiState.cloneSourceDoc?.let { src -> uiState.cloneAnchorDoc?.let { an -> Triple(src, an, uiState.retouchBrush.clone) } } else null,
                             brushSizeDp = brushSizeDp,
                             isPerspectiveActive = isPerspectiveActive,
                             perspectiveCorners = perspectiveCorners,
@@ -1815,12 +1835,30 @@ fun EditorScreen(
         }
     }
 
+    if (showLayerStyle) {
+        val fxLayer = project.layers.getOrNull(selectedLayerIndex)
+        if (fxLayer == null || fxLayer.type == com.example.data.model.LayerType.ADJUSTMENT) showLayerStyle = false else {
+            com.example.ui.components.LayerStyleDialog(
+                initial = fxLayer.style,
+                onChange = { st -> onUpdateLayerTransient { l -> l.style = st } },
+                onApply = { showLayerStyle = false; onCommitHistoryState() },
+                onCancel = { showLayerStyle = false; onCancelHistoryState() }
+            )
+        }
+    }
+
     if (showBlendIf) {
         val biLayer = project.layers.getOrNull(selectedLayerIndex)
         if (biLayer == null) showBlendIf = false else {
             com.example.ui.components.BlendIfDialog(
-                initial = biLayer.blendIf,
-                onChange = { b -> onUpdateLayerTransient { l -> l.blendIf = b } },
+                initial = com.example.ui.components.BlendingOptions(
+                    biLayer.blendIf, biLayer.fillOpacity, biLayer.blendChannels, biLayer.knockout
+                ),
+                onChange = { o ->
+                    onUpdateLayerTransient { l ->
+                        l.blendIf = o.blendIf; l.fillOpacity = o.fill; l.blendChannels = o.channels; l.knockout = o.knockout
+                    }
+                },
                 onApply = { showBlendIf = false; onCommitHistoryState() },
                 onCancel = { showBlendIf = false; onCancelHistoryState() }
             )
@@ -1839,13 +1877,19 @@ fun EditorScreen(
 
     if (showLiquify) {
         val liqLayer = project.layers.getOrNull(selectedLayerIndex)
-        val liqSource = liqLayer?.bitmap?.takeIf { !it.isRecycled && liqLayer.type == com.example.data.model.LayerType.IMAGE }
+        val liqWhole = liqLayer?.bitmap?.takeIf { !it.isRecycled && liqLayer.type == com.example.data.model.LayerType.IMAGE }
+        // After a crop only the part of the layer on the canvas is shown and edited.
+        val liqSource = remember(liqWhole, project.width, project.height) { liqWhole?.let { viewModel.visiblePart(liqLayer!!, it) } }
+        DisposableEffect(liqSource) { onDispose { liqSource?.let { if (it !== liqWhole && !it.isRecycled) it.recycle() } } }
         if (liqSource == null) {
             showLiquify = false
         } else {
             // Outside the selection is frozen (Photoshop's Liquify on a selection).
             val liqSelection = remember(liqSource, uiState.selectionMask, hasActiveSelectionCached) {
-                if (!hasActiveSelectionCached) null else viewModel.selectionOnLayerPreview(liqLayer!!)
+                if (!hasActiveSelectionCached) null else viewModel.selectionOnLayerPreview(liqLayer!!)?.let { m ->
+                    val r = viewModel.visibleLayerRect(liqLayer!!, m.width, m.height)
+                    if (r == null) m else Bitmap.createBitmap(m, r.left, r.top, r.width(), r.height()).also { if (it !== m) m.recycle() }
+                }
             }
             DisposableEffect(liqSelection) { onDispose { liqSelection?.let { if (!it.isRecycled) it.recycle() } } }
             com.example.ui.components.LiquifyDialog(
@@ -1856,6 +1900,28 @@ fun EditorScreen(
                 selection = liqSelection
             )
         }
+    }
+
+    if (showWarp) {
+        val wLayer = project.layers.getOrNull(selectedLayerIndex)
+        val wSource = wLayer?.bitmap?.takeIf { !it.isRecycled && wLayer.type == com.example.data.model.LayerType.IMAGE }
+        if (wSource == null) {
+            showWarp = false
+        } else {
+            com.example.ui.components.WarpDialog(
+                source = wSource,
+                onDismiss = { showWarp = false },
+                onApply = { mesh -> showWarp = false; viewModel.applyWarp(mesh) }
+            )
+        }
+    }
+
+    uiState.makeupSource?.let { mkSource ->
+        com.example.ui.components.MakeupDialog(
+            source = mkSource,
+            onDismiss = { viewModel.closeMakeup() },
+            onApply = { faces, workWidth, settings -> viewModel.applyMakeup(faces, workWidth, settings) }
+        )
     }
 
     if (showFrequencySeparation) {

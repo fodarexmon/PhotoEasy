@@ -47,15 +47,19 @@ object BlendIfEngine {
 
     /** Unpremultiplied ARGB pixels [from]..[to] of [layer] faded by Blend If against [under]. */
     fun applyPixels(layer: IntArray, under: IntArray?, b: BlendIf, from: Int = 0, to: Int = layer.size) {
-        val tw = table(b.thisLow0, b.thisLow1, b.thisHigh0, b.thisHigh1, b.thisIsDefault)
-        val uw = table(b.underLow0, b.underLow1, b.underHigh0, b.underHigh1, b.underIsDefault)
+        // Every channel with its own ranges counts at once (as in Photoshop).
+        val rs = b.all()
+        val tw = Array(4) { c -> rs[c].let { r -> table(r.thisLow0, r.thisLow1, r.thisHigh0, r.thisHigh1, r.thisIsDefault) } }
+        val uw = Array(4) { c -> rs[c].let { r -> table(r.underLow0, r.underLow1, r.underHigh0, r.underHigh1, r.underIsDefault) } }
         for (i in from until to) {
             val c = layer[i]
             val a = c ushr 24
             if (a == 0) continue
             var w = 1f
-            if (tw != null) w *= tw[valueOf(c, b.channel)]
-            if (uw != null && under != null) w *= uw[valueOf(under[i], b.channel)]
+            for (ch in 0..3) {
+                tw[ch]?.let { w *= it[valueOf(c, ch)] }
+                if (under != null) uw[ch]?.let { w *= it[valueOf(under[i], ch)] }
+            }
             if (w >= 1f) continue
             val na = (a * w + 0.5f).toInt().coerceIn(0, 255)
             layer[i] = if (na == 0) 0 else (na shl 24) or (c and 0xFFFFFF)
@@ -72,7 +76,7 @@ object BlendIfEngine {
         val px = IntArray(w * h)
         out.getPixels(px, 0, w, 0, 0, w, h)
         // The image under the layer, on the same pixels (nothing under it outside [under]).
-        val up = if (b.underIsDefault) null else IntArray(w * h).also { u ->
+        val up = if (!b.needsUnder()) null else IntArray(w * h).also { u ->
             val cw = minOf(w, under.width); val ch = minOf(h, under.height)
             under.getPixels(u, 0, w, 0, 0, cw, ch)
         }

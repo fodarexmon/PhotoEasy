@@ -198,6 +198,11 @@ data class EditorUiState(
     /** Clone Stamp source point (document coordinates), set by tapping in "set source" mode. */
     val cloneSourceDoc: PointF? = null,
     val isCloneSourcePicking: Boolean = false,
+    /** Clone Stamp: up to 5 saved sources (Photoshop's Clone Source panel) and the one in use. */
+    val cloneSources: List<PointF?> = List(5) { null },
+    val cloneSlot: Int = 0,
+    /** Clone Stamp: where the brush was when the current alignment began (null before the first stroke). */
+    val cloneAnchorDoc: PointF? = null,
     /** Patch: one finger draws a lasso (true) or drags the selection onto a clean area (false). */
     val patchSelecting: Boolean = true,
     /** Fill: the next tap picks the fill colour from the layer (eyedropper). */
@@ -212,7 +217,9 @@ data class EditorUiState(
     /** A pixel tool was used on a Smart Object: ask to rasterize it (true = dialog shown). */
     val askRasterize: Boolean = false,
     /** AI Colorize dialog, or null when closed. */
-    val aiColorize: EditorViewModel.AiColorizeState? = null
+    val aiColorize: EditorViewModel.AiColorizeState? = null,
+    /** Smart makeup: the selected layer as it looks (preview size), while the dialog is open. */
+    val makeupSource: Bitmap? = null
 )
 
 data class EditableShape(
@@ -1873,6 +1880,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             id = java.util.UUID.randomUUID().toString(),
             name = uniqueLayerName(tr(R.string.layer_name_group, proj.layers.count { it.type == LayerType.GROUP } + 1), proj),
             type = LayerType.GROUP,
+            // New groups pass their members' blending through, as in Photoshop.
+            blendMode = BlendModeType.PASS_THROUGH,
             parentId = com.example.engine.LayerTree.parentOf(proj.layers, topmost)
         )
         roots.forEach { it.parentId = group.id; it.isClipped = false }
@@ -2418,6 +2427,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     bottomLayer.type = LayerType.IMAGE
                     bottomLayer.opacity = 1.0f
                     bottomLayer.blendMode = BlendModeType.NORMAL
+                    // Fill, Blend If, channels and knockout are baked into the merged pixels too.
+                    bottomLayer.fillOpacity = 1f
+                    bottomLayer.blendChannels = 7
+                    bottomLayer.knockout = 0
+                    bottomLayer.blendIf = com.example.data.model.BlendIf()
+                    bottomLayer.style = com.example.data.model.LayerStyle()
                     bottomLayer.positionX = 0f
                     bottomLayer.positionY = 0f
                     bottomLayer.scaleX = 1f
@@ -3089,7 +3104,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 // A small image is enough for analysis. An adjustment layer is analysed on what is
                 // below it; an image layer on its own pixels.
-                val own = layer.bitmap?.takeIf { layer.type == LayerType.IMAGE && !it.isRecycled }
+                // After a crop, only the part of the layer on the canvas is judged.
+                val own = layer.bitmap?.takeIf { layer.type == LayerType.IMAGE && !it.isRecycled }?.let { visiblePart(layer, it) }
                 src = withContext(Dispatchers.Default) {
                     own?.let { ImageProcessor.scaleBitmapToMaxDimension(it, 1024) } ?: LayerRenderer.renderCompositeCanvas(
                         getApplication(),
@@ -4786,10 +4802,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         class Start(
             val layer: Layer, val docW: Int, val docH: Int, val tool: com.example.engine.RetouchTool,
             val brush: com.example.engine.RetouchBrush, val cloneOffsetDoc: PointF?,
-            val points: List<PointF>, val docRadius: Float, val selection: Bitmap? = null
+            val points: List<PointF>, val docRadius: Float, val selection: Bitmap? = null,
+            /** Clone: brush position -> source position (document). */
+            val cloneMatrix: android.graphics.Matrix? = null,
+            /** Clone: Sample current & below / all layers. */
+            val cloneComposite: (suspend () -> Bitmap?)? = null
         ) : RetouchEvent()
         class Move(val points: List<PointF>, val docRadius: Float) : RetouchEvent()
-        class Heal(val layer: Layer, val docW: Int, val docH: Int, val points: List<PointF>, val docRadius: Float, val selection: Bitmap? = null) : RetouchEvent()
+        class Heal(
+            val layer: Layer, val docW: Int, val docH: Int, val points: List<PointF>, val docRadius: Float, val selection: Bitmap? = null,
+            val options: com.example.engine.HealOptions = com.example.engine.HealOptions(),
+            /** Sample All Layers: the visible layers, merged (document size). */
+            val composite: (suspend () -> Bitmap?)? = null
+        ) : RetouchEvent()
         class Fill(
             val layer: Layer, val docW: Int, val docH: Int, val pointDoc: PointF, val endDoc: PointF?,
             val brush: com.example.engine.RetouchBrush, val selection: Bitmap?
@@ -4797,11 +4822,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         class End(val points: List<PointF>, val docRadius: Float) : RetouchEvent()
         class Patch(
             val layer: Layer, val docW: Int, val docH: Int, val selection: Bitmap,
-            val dxDoc: Float, val dyDoc: Float
+            val dxDoc: Float, val dyDoc: Float,
+            val options: com.example.engine.PatchOptions = com.example.engine.PatchOptions(),
+            /** Sample All Layers: the visible layers, merged (document size). */
+            val composite: (suspend () -> Bitmap?)? = null
         ) : RetouchEvent()
     }
 
     private var retouchSession: RetouchSession? = null
+
+    /** Sample All Layers: the merged visible layers on the retouched layer's own pixel grid. */
+    private suspend fun compositeOnLayer(render: suspend () -> Bitmap?, c: com.example.engine.RetouchCanvas): IntArray? {
+        val comp = render() ?: return null
+        val toLocal = strokeToLocal ?: return null
+        return withContext(Dispatchers.Default) {
+            val local = Bitmap.createBitmap(c.width, c.height, Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(local).drawBitmap(comp, toLocal, Paint(Paint.FILTER_BITMAP_FLAG))
+            comp.recycle()
+            IntArray(c.width * c.height).also { local.getPixels(it, 0, c.width, 0, 0, c.width, c.height); local.recycle() }
+        }
+    }
     private var retouchExecutor: java.util.concurrent.ExecutorService? = null
     private var retouchDispatcherOrNull: kotlinx.coroutines.CoroutineDispatcher? = null
     private val retouchDispatcher: kotlinx.coroutines.CoroutineDispatcher
@@ -4848,6 +4888,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var strokeToLocal: Matrix? = null
     private var strokeLocalScale = 1f
     private var strokeOffsetDoc: PointF? = null
+    private var strokeCloneMatrix: android.graphics.Matrix? = null
 
     fun setRetouchTool(tool: com.example.engine.RetouchTool) {
         val st = _uiState.value
@@ -4866,6 +4907,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun setRetouchBrush(brush: com.example.engine.RetouchBrush) { _uiState.value = _uiState.value.copy(retouchBrush = brush) }
 
     fun setCloneSourcePicking(picking: Boolean) { _uiState.value = _uiState.value.copy(isCloneSourcePicking = picking) }
+
+    /** Switches to clone source slot [i] (its saved source, or picking one if it is empty). */
+    fun selectCloneSlot(i: Int) {
+        val st = _uiState.value
+        val src = st.cloneSources.getOrNull(i)
+        cloneOffsetDoc = null
+        _uiState.value = st.copy(
+            cloneSlot = i.coerceIn(0, 4), cloneSourceDoc = src, cloneAnchorDoc = null,
+            isCloneSourcePicking = src == null, retouchMarkerDoc = src
+        )
+    }
 
     fun setPatchSelecting(selecting: Boolean) { _uiState.value = _uiState.value.copy(patchSelecting = selecting) }
 
@@ -4902,6 +4954,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         cloneOffsetDoc = null
         _uiState.value = _uiState.value.copy(
             cloneSourceDoc = PointF(docX, docY), isCloneSourcePicking = false, retouchMarkerDoc = PointF(docX, docY),
+            cloneSources = _uiState.value.cloneSources.toMutableList().also { it[_uiState.value.cloneSlot] = PointF(docX, docY) },
+            cloneAnchorDoc = null,
             statusMessage = tr(R.string.retouch_source_set)
         )
     }
@@ -4968,15 +5022,34 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 queueRetouch(RetouchEvent.Fill(layer!!, proj.width, proj.height, PointF(first.x, first.y), null, st.retouchBrush, sel))
                 return
             }
+            var cloneMatrix: android.graphics.Matrix? = null
+            var cloneComposite: (suspend () -> Bitmap?)? = null
             if (tool == com.example.engine.RetouchTool.CLONE) {
                 val src = st.cloneSourceDoc!!
-                if (cloneOffsetDoc == null) cloneOffsetDoc = PointF(src.x - first.x, src.y - first.y)
+                val o = st.retouchBrush.clone
+                // Aligned: the brush keeps its distance to the source between strokes; not aligned:
+                // every stroke starts again from the source.
+                val anchor = if (o.aligned && st.cloneAnchorDoc != null) st.cloneAnchorDoc else PointF(first.x, first.y)
+                if (anchor !== st.cloneAnchorDoc) _uiState.value = _uiState.value.copy(cloneAnchorDoc = anchor)
+                cloneOffsetDoc = PointF(src.x - anchor.x, src.y - anchor.y)
+                cloneMatrix = com.example.engine.CloneMath.destToSource(src, anchor, o)
+                if (o.sample != com.example.engine.CloneSample.CURRENT) {
+                    val idx = st.selectedLayerIndex
+                    val layers = proj.layers.filterIndexed { i, l -> l.isVisible && (o.sample == com.example.engine.CloneSample.ALL || i <= idx) }
+                        .map { it.previewSnapshot() }
+                    cloneComposite = {
+                        withContext(Dispatchers.Default) {
+                            com.example.engine.LayerRenderer.renderCompositeCanvas(getApplication(), layers, proj.width, proj.height, includeBackground = false)
+                        }
+                    }
+                }
             }
             queueRetouch(RetouchEvent.Start(
                 layer!!, proj.width, proj.height, tool, st.retouchBrush,
                 if (tool == com.example.engine.RetouchTool.CLONE) cloneOffsetDoc else null, points.toList(), docRadius,
                 // Every brush stays inside the selection, as in Photoshop.
-                st.selectionMask?.takeIf { hasSelection }
+                st.selectionMask?.takeIf { hasSelection },
+                cloneMatrix, cloneComposite
             ))
             return
         }
@@ -4986,7 +5059,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             heal.points.addAll(points)
             if (phase == StrokePhase.END) {
                 healStroke = null
-                queueRetouch(RetouchEvent.Heal(heal.layer, proj.width, proj.height, heal.points.toList(), heal.docRadius, heal.selection))
+                val hOpts = st.retouchBrush.heal
+                val composite: (suspend () -> Bitmap?)? = if (hOpts.sampleAllLayers) ({
+                    val layers = proj.layers.filter { it.isVisible }.map { it.previewSnapshot() }
+                    withContext(Dispatchers.Default) {
+                        com.example.engine.LayerRenderer.renderCompositeCanvas(getApplication(), layers, proj.width, proj.height, includeBackground = false)
+                    }
+                }) else null
+                queueRetouch(RetouchEvent.Heal(heal.layer, proj.width, proj.height, heal.points.toList(), heal.docRadius, heal.selection, hOpts, composite))
             }
             return
         }
@@ -5019,7 +5099,14 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.value = st.copy(statusMessage = tr(R.string.retouch_patch_hint))
                 return
             }
-            queueRetouch(RetouchEvent.Patch(layer, proj.width, proj.height, sel, end.x - start.x, end.y - start.y))
+            val opts = st.retouchBrush.patch
+            val composite: (suspend () -> Bitmap?)? = if (opts.sampleAllLayers) ({
+                val layers = proj.layers.filter { it.isVisible }.map { it.previewSnapshot() }
+                withContext(Dispatchers.Default) {
+                    com.example.engine.LayerRenderer.renderCompositeCanvas(getApplication(), layers, proj.width, proj.height, includeBackground = false)
+                }
+            }) else null
+            queueRetouch(RetouchEvent.Patch(layer, proj.width, proj.height, sel, end.x - start.x, end.y - start.y, opts, composite))
             return
         }
         if (phase == StrokePhase.MOVE) {
@@ -5140,7 +5227,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
         val last = points.lastOrNull()
         val off = strokeOffsetDoc
-        val marker = if (last != null && off != null) PointF(last.x + off.x, last.y + off.y) else null
+        val cm = strokeCloneMatrix
+        val marker = when {
+            last != null && cm != null -> floatArrayOf(last.x, last.y).also { cm.mapPoints(it) }.let { PointF(it[0], it[1]) }
+            last != null && off != null -> PointF(last.x + off.x, last.y + off.y)
+            else -> null
+        }
         // The canvas redraws the whole image: at most ~14 times a second while painting, so
         // each redraw can finish (the end of the stroke always redraws).
         val now = android.os.SystemClock.uptimeMillis()
@@ -5178,14 +5270,26 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 strokeLayer = ev.layer
                 strokePreview = preview
                 strokeOffsetDoc = ev.cloneOffsetDoc
+                strokeCloneMatrix = ev.cloneMatrix
                 val session = ensureRetouchSession(ev.layer)
                 prepareStrokeMapping(ev.layer, session.canvas, ev.docW, ev.docH)
                 val off = ev.cloneOffsetDoc?.let { o ->
                     val v = floatArrayOf(o.x, o.y); strokeToLocal!!.mapVectors(v); v
                 } ?: floatArrayOf(0f, 0f)
+                // The clone mapping on the layer's own pixel grid: local -> document -> source -> local.
+                val cloneLocal: FloatArray? = ev.cloneMatrix?.let { dm ->
+                    val toLocal = strokeToLocal!!
+                    val inv = android.graphics.Matrix()
+                    if (!toLocal.invert(inv)) null else {
+                        inv.postConcat(dm); inv.postConcat(toLocal)
+                        val v = FloatArray(9).also { inv.getValues(it) }
+                        floatArrayOf(v[0], v[1], v[2], v[3], v[4], v[5])
+                    }
+                }
+                val cloneRef = ev.cloneComposite?.let { compositeOnLayer(it, session.canvas) }
                 withContext(retouchDispatcher) {
                     val (selBytes, selStride) = localSelectionBytes(session.canvas, ev.selection)
-                    session.canvas.beginStroke(ev.tool, ev.brush, off[0], off[1], selBytes, selStride)
+                    session.canvas.beginStroke(ev.tool, ev.brush, off[0], off[1], selBytes, selStride, cloneLocal, cloneRef)
                 }
                 paintRetouch(session.canvas, ev.points, ev.docRadius)
             }
@@ -5208,15 +5312,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val preview = beginRetouchStep(ev.layer) ?: run { retouchPending = (retouchPending - 1).coerceAtLeast(0); return }
                 strokeLayer = ev.layer
                 strokePreview = preview
-                strokeOffsetDoc = null
+                strokeOffsetDoc = null; strokeCloneMatrix = null
                 val session = ensureRetouchSession(ev.layer)
                 prepareStrokeMapping(ev.layer, session.canvas, ev.docW, ev.docH)
                 val c = session.canvas
                 val local = toLocalPoints(ev.points)
                 val r = ev.docRadius * strokeLocalScale
+                val ref = ev.composite?.let { compositeOnLayer(it, c) }
                 val changed = withContext(retouchDispatcher) {
                     val (selBytes, selStride) = localSelectionBytes(c, ev.selection)
-                    c.heal(local, r, selBytes, selStride)?.also { area -> c.downsampleInto(preview, area) }
+                    c.heal(local, r, selBytes, selStride, ev.options, ref)?.also { area -> c.downsampleInto(preview, area) }
                 }
                 if (changed == null) {
                     onRetouchFailed(R.string.heal_failed)
@@ -5228,7 +5333,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val preview = beginRetouchStep(ev.layer) ?: run { retouchPending = (retouchPending - 1).coerceAtLeast(0); return }
                 strokeLayer = ev.layer
                 strokePreview = preview
-                strokeOffsetDoc = null
+                strokeOffsetDoc = null; strokeCloneMatrix = null
                 val session = ensureRetouchSession(ev.layer)
                 prepareStrokeMapping(ev.layer, session.canvas, ev.docW, ev.docH)
                 val c = session.canvas
@@ -5259,18 +5364,20 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 val preview = beginRetouchStep(ev.layer) ?: run { retouchPending = (retouchPending - 1).coerceAtLeast(0); return }
                 strokeLayer = ev.layer
                 strokePreview = preview
-                strokeOffsetDoc = null
+                strokeOffsetDoc = null; strokeCloneMatrix = null
                 val session = ensureRetouchSession(ev.layer)
                 prepareStrokeMapping(ev.layer, session.canvas, ev.docW, ev.docH)
                 val c = session.canvas
                 val vec = floatArrayOf(ev.dxDoc, ev.dyDoc).also { strokeToLocal!!.mapVectors(it) }
+                // Sample All Layers: the merged visible layers on the layer's own pixel grid.
+                val ref: IntArray? = ev.composite?.let { compositeOnLayer(it, c) }
                 val changed = withContext(retouchDispatcher) {
                     // The selection on the layer's own pixels (full resolution).
                     val local = Bitmap.createBitmap(c.width, c.height, Bitmap.Config.ALPHA_8)
                     android.graphics.Canvas(local).drawBitmap(ev.selection, strokeToLocal!!, Paint(Paint.FILTER_BITMAP_FLAG))
                     val (bytes, stride) = SelectionEngine.readAlphaBytes(local)
                     local.recycle()
-                    c.patch(bytes, stride, kotlin.math.round(vec[0]).toInt(), kotlin.math.round(vec[1]).toInt())
+                    c.patch(bytes, stride, kotlin.math.round(vec[0]).toInt(), kotlin.math.round(vec[1]).toInt(), opts = ev.options, ref = ref)
                         ?.also { area -> c.downsampleInto(preview, area) }
                 }
                 if (changed == null) {
@@ -5278,6 +5385,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     return
                 }
                 commitRetouch(session)
+                if (c.lastPatchClipped) _uiState.value = _uiState.value.copy(statusMessage = tr(R.string.patch_source_outside))
             }
         }
     }
@@ -5467,6 +5575,55 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return try { SelectionEngine.mapDocumentMaskToLayerLocal(sel, layer, proj.width, proj.height) } catch (e: Throwable) { null }
     }
 
+    /**
+     * The part of [layer]'s pixels (a [bw] x [bh] bitmap) that is on the canvas, i.e. what a crop
+     * left of it; null when all of it shows or it cannot be cut (free distort / skew). Tools that
+     * build on the photo (colorize, makeup, smart face, Smart Auto) work on this part only.
+     */
+    fun visibleLayerRect(layer: Layer, bw: Int, bh: Int): android.graphics.Rect? {
+        val proj = _uiState.value.currentProject ?: return null
+        if (bw <= 1 || bh <= 1) return null
+        if (layer.distort != null || kotlin.math.abs(layer.skewX) > 0.01f || kotlin.math.abs(layer.skewY) > 0.01f) return null
+        val m = SelectionEngine.getLayerMatrixForSize(layer, bw.toFloat(), bh.toFloat(), proj.width, proj.height)
+        val inv = Matrix()
+        if (!m.invert(inv)) return null
+        val pts = floatArrayOf(0f, 0f, proj.width.toFloat(), 0f, proj.width.toFloat(), proj.height.toFloat(), 0f, proj.height.toFloat())
+        inv.mapPoints(pts)
+        val l = (kotlin.math.floor(minOf(pts[0], pts[2], pts[4], pts[6])).toInt() - 2).coerceIn(0, bw)
+        val t = (kotlin.math.floor(minOf(pts[1], pts[3], pts[5], pts[7])).toInt() - 2).coerceIn(0, bh)
+        val r = (kotlin.math.ceil(maxOf(pts[0], pts[2], pts[4], pts[6])).toInt() + 2).coerceIn(0, bw)
+        val b = (kotlin.math.ceil(maxOf(pts[1], pts[3], pts[5], pts[7])).toInt() + 2).coerceIn(0, bh)
+        if (r - l < 8 || b - t < 8) return null
+        if (l == 0 && t == 0 && r == bw && b == bh) return null
+        return android.graphics.Rect(l, t, r, b)
+    }
+
+    /** [bmp] cut to [r] (a new bitmap), or [bmp] itself when [r] is null. */
+    private fun cutTo(bmp: Bitmap, r: android.graphics.Rect?): Bitmap =
+        if (r == null) bmp else Bitmap.createBitmap(bmp, r.left, r.top, r.width(), r.height())
+
+    /**
+     * Places [n] (a copy of [layer]) so pixels cut from [sub] of [layer]'s [bw] x [bh] pixels sit
+     * exactly where they are now; returns its content size for [commitDestructiveBitmap].
+     */
+    private fun placeOnPart(n: Layer, layer: Layer, sub: android.graphics.Rect?, bw: Int, bh: Int): Pair<Float, Float> {
+        val cw = layer.intrinsicDocumentWidth(); val ch = layer.intrinsicDocumentHeight()
+        if (sub == null) return cw to ch
+        val du = (sub.exactCenterX() - bw / 2f) * cw / bw * layer.scaleX
+        val dv = (sub.exactCenterY() - bh / 2f) * ch / bh * layer.scaleY
+        val rad = Math.toRadians(layer.rotation.toDouble())
+        val c = kotlin.math.cos(rad).toFloat(); val sn = kotlin.math.sin(rad).toFloat()
+        val dx = du * c - dv * sn; val dy = du * sn + dv * c
+        n.positionX = layer.positionX + dx
+        n.positionY = layer.positionY + dy
+        // A linked mask follows its layer's placement: shift its anchor by the same amount.
+        n.maskAnchor = layer.maskAnchor?.let { it.copy(x = it.x + dx, y = it.y + dy) }
+        return cw * sub.width() / bw to ch * sub.height() / bh
+    }
+
+    /** The selected layer's preview pixels as far as they are on the canvas (for the Liquify dialog). */
+    fun visiblePart(layer: Layer, bmp: Bitmap): Bitmap = cutTo(bmp, visibleLayerRect(layer, bmp.width, bmp.height))
+
         fun canLiquifySelectedLayer(): Boolean {
         val layer = _uiState.value.currentProject?.layers?.getOrNull(_uiState.value.selectedLayerIndex) ?: return false
         val msg = when {
@@ -5497,11 +5654,24 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             var historySaved = false
             try {
                 src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                // After a crop only the part on the canvas was edited (the dialog showed that part).
+                val sub = visibleLayerRect(layer, src!!.width, src!!.height)
                 out = withContext(Dispatchers.Default) {
-                    engine.applyFull(src!!, isCancelled = { job?.isCancelled == true }) { f ->
-                        viewModelScope.launch(Dispatchers.Main) {
-                            if (_uiState.value.proEffectProgress != null) _uiState.value = _uiState.value.copy(proEffectProgress = f * 0.95f)
+                    val part = cutTo(src!!, sub)
+                    val warped = try {
+                        engine.applyFull(part, isCancelled = { job?.isCancelled == true }) { f ->
+                            viewModelScope.launch(Dispatchers.Main) {
+                                if (_uiState.value.proEffectProgress != null) _uiState.value = _uiState.value.copy(proEffectProgress = f * 0.95f)
+                            }
                         }
+                    } finally { if (part !== src && !part.isRecycled) part.recycle() }
+                    if (sub == null) warped else {
+                        // The edited part back into the whole layer.
+                        val whole = src!!.copy(Bitmap.Config.ARGB_8888, true)
+                        android.graphics.Canvas(whole).drawBitmap(warped, sub.left.toFloat(), sub.top.toFloat(),
+                            android.graphics.Paint().apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC) })
+                        warped.recycle()
+                        whole
                     }
                 }
                 saveHistoryState()
@@ -5524,6 +5694,119 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: Exception) {
                 if (historySaved) rollbackToLastHistoryState()
                 _uiState.value = _uiState.value.copy(isProcessing = false, proEffectProgress = null, statusMessage = tr(R.string.status_effect_failed))
+            } finally {
+                val p = layer.bitmap
+                out?.let { if (it !== p && !it.isRecycled) it.recycle() }
+                src?.let { if (it !== p && !it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
+    // --- Warp and Invert --------------------------------------------------------------------
+
+    /** Warp needs a plain layer: free distort / skew are a different shape model. */
+    fun canWarpSelectedLayer(): Boolean {
+        val layer = _uiState.value.currentProject?.layers?.getOrNull(_uiState.value.selectedLayerIndex) ?: return false
+        if (layer.type != LayerType.IMAGE || layer.bitmap == null || layer.isLocked) return false
+        if (layer.distort != null || kotlin.math.abs(layer.skewX) > 0.01f || kotlin.math.abs(layer.skewY) > 0.01f) {
+            _uiState.value = _uiState.value.copy(statusMessage = tr(R.string.warp_needs_plain_layer))
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Warps the selected layer's pixels at full resolution. The layer grows to hold a warp that
+     * reaches past its edges, and is moved so the unwarped parts stay where they were.
+     */
+    fun applyWarp(mesh: com.example.engine.WarpMesh) {
+        val proj = _uiState.value.currentProject ?: return
+        val layer = proj.layers.getOrNull(_uiState.value.selectedLayerIndex) ?: return
+        if (layer.isLocked || layer.type != LayerType.IMAGE || mesh.isIdentity) return
+        if (proEffectJob?.isActive == true) return
+        if (pendingTransactionSnapshot != null) saveHistoryState()
+        proEffectJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_warp_applying))
+            var src: Bitmap? = null
+            var res: com.example.engine.WarpMesh.Result? = null
+            var historySaved = false
+            try {
+                src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                res = withContext(Dispatchers.Default) { com.example.engine.WarpMesh.render(src!!, mesh) }
+                val out = res!!.bitmap
+                val sw = src!!.width.toFloat(); val sh = src!!.height.toFloat()
+                // Document units per source pixel, before the layer's own scale.
+                val kx = layer.intrinsicDocumentWidth() / sw
+                val ky = layer.intrinsicDocumentHeight() / sh
+                // Where the new bitmap's centre is, relative to the old one's, in layer pixels.
+                val dx = (res!!.left + out.width / 2f) - sw / 2f
+                val dy = (res!!.top + out.height / 2f) - sh / 2f
+                val vx = dx * kx * layer.scaleX; val vy = dy * ky * layer.scaleY
+                val r = Math.toRadians(layer.rotation.toDouble())
+                val shiftX = (vx * kotlin.math.cos(r) - vy * kotlin.math.sin(r)).toFloat()
+                val shiftY = (vx * kotlin.math.sin(r) + vy * kotlin.math.cos(r)).toFloat()
+                saveHistoryState()
+                historySaved = true
+                // A linked mask stays where it is in the document.
+                layer.ensureMaskAnchor()
+                if (!commitDestructiveBitmap(proj, layer, out, out.width * kx, out.height * ky, "warp", keepBefore = true)) {
+                    throw java.io.IOException("Save failed")
+                }
+                layer.positionX += shiftX
+                layer.positionY += shiftY
+                layer.maskAnchor?.let { a -> layer.maskAnchor = a.copy(x = a.x + shiftX, y = a.y + shiftY) }
+                commitProjectMutation(statusMessage = tr(R.string.status_warp_applied), transformState = { it.copy(isProcessing = false) })
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false)
+                throw e
+            } catch (e: OutOfMemoryError) {
+                if (historySaved) rollbackToLastHistoryState()
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_effect_failed))
+            } finally {
+                val p = layer.bitmap
+                res?.bitmap?.let { if (it !== p && !it.isRecycled) it.recycle() }
+                src?.let { if (it !== p && !it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
+    /** Inverts the colours of the selected image layer's pixels (Ctrl+I); alpha is kept. */
+    fun invertLayerColors() {
+        val proj = _uiState.value.currentProject ?: return
+        val layer = proj.layers.getOrNull(_uiState.value.selectedLayerIndex) ?: return
+        if (layer.isLocked || layer.type != LayerType.IMAGE || layer.bitmap == null) return
+        if (proEffectJob?.isActive == true) return
+        if (pendingTransactionSnapshot != null) saveHistoryState()
+        proEffectJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_inverting_colors))
+            var src: Bitmap? = null
+            var out: Bitmap? = null
+            var historySaved = false
+            try {
+                src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                out = withContext(Dispatchers.Default) { com.example.engine.ColorOps.inverted(src!!) }
+                saveHistoryState()
+                historySaved = true
+                if (!commitDestructiveBitmap(proj, layer, out!!, layer.intrinsicDocumentWidth(), layer.intrinsicDocumentHeight(), "invert", keepBefore = true)) {
+                    throw java.io.IOException("Save failed")
+                }
+                commitProjectMutation(statusMessage = tr(R.string.status_colors_inverted), transformState = { it.copy(isProcessing = false) })
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false)
+                throw e
+            } catch (e: OutOfMemoryError) {
+                if (historySaved) rollbackToLastHistoryState()
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_effect_failed))
             } finally {
                 val p = layer.bitmap
                 out?.let { if (it !== p && !it.isRecycled) it.recycle() }
@@ -5616,7 +5899,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             var colored: Bitmap? = null
             var historySaved = false
             try {
-                full = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                val whole = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                // After a crop only the part on the canvas is colorized (and the model's attention
+                // is not spent on what was cut away).
+                val ww = whole.width; val wh = whole.height
+                val sub = visibleLayerRect(layer, ww, wh)
+                full = cutTo(whole, sub)
+                if (full !== whole && whole !== layer.bitmap && !whole.isRecycled) whole.recycle()
                 looked = withContext(Dispatchers.Default) { com.example.engine.LayerRenderer.applyLayerLook(full!!, layer) }
                 colored = withContext(Dispatchers.Default) { com.example.engine.ai.AiColorizer.colorize(ctx, looked!!, intensity) }
                 val n = layer.copy(
@@ -5627,13 +5916,16 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     isVisible = true, isLocked = false, isEditingMask = false,
                     isSmartObject = false, smartFilters = emptyList(), smartFilterMask = null,
                     textConfig = layer.textConfig.copy(), distort = layer.distort?.copyOf(),
+                    // The effect sits on the layer: its style (shadow, stroke…) stays on the layer below.
+                    style = com.example.data.model.LayerStyle(),
                     // Part of the "after": Before/After hides it and shows the image below.
                     isEffectResult = true
                 )
-                if (!commitDestructiveBitmap(proj, n, colored!!, layer.intrinsicDocumentWidth(), layer.intrinsicDocumentHeight(), "colorize")) {
+                n.maskAnchor = layer.maskAnchor
+                val (ncw, nch) = placeOnPart(n, layer, sub, ww, wh)
+                if (!commitDestructiveBitmap(proj, n, colored!!, ncw, nch, "colorize")) {
                     throw java.io.IOException("Save failed")
                 }
-                n.maskAnchor = layer.maskAnchor
                 saveHistoryState()
                 historySaved = true
                 proj.layers.add(idx + 1, n)
@@ -5652,6 +5944,96 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_ai_colorize_failed))
             } finally {
                 listOf(full, looked, colored).distinct().forEach { b -> b?.let { if (it !== layer.bitmap && !it.isRecycled) it.recycle() } }
+            }
+        }
+    }
+
+    // --- Smart makeup ---------------------------------------------------------------------------
+
+    /** Opens smart makeup on the selected image layer (its preview with the layer's look). */
+    fun openMakeup() {
+        val proj = _uiState.value.currentProject ?: return
+        val layer = proj.layers.getOrNull(_uiState.value.selectedLayerIndex) ?: return
+        val whole = layer.bitmap?.takeIf { !it.isRecycled && layer.type == LayerType.IMAGE } ?: return
+        viewModelScope.launch {
+            val looked = withContext(Dispatchers.Default) {
+                // After a crop: only the part on the canvas (faces cut away are not made up).
+                val bmp = visiblePart(layer, whole)
+                try { com.example.engine.LayerRenderer.applyLayerLook(bmp, layer) } catch (e: Throwable) { bmp }
+            }
+            _uiState.value = _uiState.value.copy(makeupSource = looked)
+        }
+    }
+
+    fun closeMakeup() {
+        _uiState.value = _uiState.value.copy(makeupSource = null)
+    }
+
+    /**
+     * Draws the makeup at full resolution into a new layer above the selected one. The layer holds
+     * only the made-up pixels, so its opacity sets the strength and a mask can take parts away.
+     * [faces] are in the dialog's working copy, [workWidth] wide.
+     */
+    fun applyMakeup(faces: List<com.example.engine.MakeupFace>, workWidth: Int, settings: List<com.example.engine.MakeupSettings>) {
+        val proj = _uiState.value.currentProject ?: return
+        if (_uiState.value.isProcessing) return
+        val idx = _uiState.value.selectedLayerIndex
+        val layer = proj.layers.getOrNull(idx) ?: return
+        if (layer.type != LayerType.IMAGE || layer.bitmap == null) return
+        _uiState.value = _uiState.value.copy(makeupSource = null)
+        if (pendingTransactionSnapshot != null) saveHistoryState()
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_makeup_applying))
+            var full: Bitmap? = null
+            var looked: Bitmap? = null
+            var made: Bitmap? = null
+            var only: Bitmap? = null
+            var historySaved = false
+            try {
+                val whole = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                val ww = whole.width; val wh = whole.height
+                val sub = visibleLayerRect(layer, ww, wh)
+                full = cutTo(whole, sub)
+                if (full !== whole && whole !== layer.bitmap && !whole.isRecycled) whole.recycle()
+                looked = withContext(Dispatchers.Default) { com.example.engine.LayerRenderer.applyLayerLook(full!!, layer) }
+                val s = looked!!.width / workWidth.coerceAtLeast(1).toFloat()
+                made = withContext(Dispatchers.Default) { com.example.engine.Makeup.render(looked!!, faces.map { it.scaled(s) }, settings) }
+                only = withContext(Dispatchers.Default) { com.example.engine.Makeup.layerFrom(looked!!, made!!) }
+                val n = layer.copy(
+                    id = java.util.UUID.randomUUID().toString(),
+                    name = uniqueLayerName(tr(R.string.layer_name_makeup), proj),
+                    bitmap = null, sourceAssetPath = null,
+                    filter = FilterType.NONE, filterIntensity = 1f, lutId = null, adjustments = ColorAdjustments(),
+                    isVisible = true, isLocked = false, isEditingMask = false,
+                    isSmartObject = false, smartFilters = emptyList(), smartFilterMask = null,
+                    textConfig = layer.textConfig.copy(), distort = layer.distort?.copyOf(),
+                    // The effect sits on the layer: its style (shadow, stroke…) stays on the layer below.
+                    style = com.example.data.model.LayerStyle(),
+                    isEffectResult = true
+                )
+                n.maskAnchor = layer.maskAnchor
+                val (ncw, nch) = placeOnPart(n, layer, sub, ww, wh)
+                if (!commitDestructiveBitmap(proj, n, only!!, ncw, nch, "makeup")) {
+                    throw java.io.IOException("Save failed")
+                }
+                saveHistoryState()
+                historySaved = true
+                proj.layers.add(idx + 1, n)
+                commitProjectMutation(selectedLayerIndex = idx + 1, statusMessage = tr(R.string.status_makeup_done),
+                    transformState = { it.copy(isProcessing = false) })
+            } catch (e: OutOfMemoryError) {
+                if (historySaved) rollbackToLastHistoryState()
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false)
+                throw e
+            } catch (e: Throwable) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_makeup_failed))
+            } finally {
+                listOf(full, looked, made, only).distinct().forEach { b -> b?.let { if (it !== layer.bitmap && !it.isRecycled) it.recycle() } }
             }
         }
     }
@@ -6932,4 +7314,5 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun notifyStoragePermissionDenied() {
         _uiState.value = _uiState.value.copy(statusMessage = tr(R.string.status_storage_permission_denied))
     }
+
 }

@@ -376,6 +376,26 @@ class ProjectRepository(private val context: Context) {
                             put("channel", b.channel)
                             put("t", JSONArray(listOf(b.thisLow0, b.thisLow1, b.thisHigh0, b.thisHigh1).map { it.toDouble() }))
                             put("u", JSONArray(listOf(b.underLow0, b.underLow1, b.underHigh0, b.underHigh1).map { it.toDouble() }))
+                            // Every channel's ranges (newer projects); "t"/"u" keep the edited one for older versions.
+                            if (b.ranges != null) put("ch", JSONArray(b.all().map { r ->
+                                JSONArray(listOf(r.thisLow0, r.thisLow1, r.thisHigh0, r.thisHigh1,
+                                    r.underLow0, r.underLow1, r.underHigh0, r.underHigh1).map { it.toDouble() })
+                            }))
+                        })
+                        if (layer.fillOpacity < 0.999f) put("fillOpacity", layer.fillOpacity.toDouble())
+                        if (layer.blendChannels != 7) put("blendChannels", layer.blendChannels)
+                        if (layer.knockout != 0) put("knockout", layer.knockout)
+                        if (!layer.style.isEmpty()) put("style", JSONObject().apply {
+                            val st = layer.style
+                            put("sh", st.shadowOn); put("shC", st.shadowColor); put("shO", st.shadowOpacity.toDouble())
+                            put("shA", st.shadowAngle.toDouble()); put("shD", st.shadowDistance.toDouble())
+                            put("shS", st.shadowSpread.toDouble()); put("shZ", st.shadowSize.toDouble())
+                            put("og", st.glowOn); put("ogC", st.glowColor); put("ogO", st.glowOpacity.toDouble())
+                            put("ogS", st.glowSpread.toDouble()); put("ogZ", st.glowSize.toDouble())
+                            put("ig", st.innerGlowOn); put("igC", st.innerGlowColor); put("igO", st.innerGlowOpacity.toDouble())
+                            put("igS", st.innerGlowChoke.toDouble()); put("igZ", st.innerGlowSize.toDouble()); put("igM", st.innerGlowCenter)
+                            put("st", st.strokeOn); put("stC", st.strokeColor); put("stO", st.strokeOpacity.toDouble())
+                            put("stZ", st.strokeSize.toDouble()); put("stP", st.strokePosition)
                         })
                         if (layer.isCollapsed) put("isCollapsed", true)
                         layer.maskAnchor?.let { a ->
@@ -1083,9 +1103,37 @@ class ProjectRepository(private val context: Context) {
                         com.example.data.model.BlendIf(
                             channel = o.optInt("channel", 0).coerceIn(0, 3),
                             thisLow0 = v(t, 0, 0f), thisLow1 = v(t, 1, 0f), thisHigh0 = v(t, 2, 255f), thisHigh1 = v(t, 3, 255f),
-                            underLow0 = v(u, 0, 0f), underLow1 = v(u, 1, 0f), underHigh0 = v(u, 2, 255f), underHigh1 = v(u, 3, 255f)
+                            underLow0 = v(u, 0, 0f), underLow1 = v(u, 1, 0f), underHigh0 = v(u, 2, 255f), underHigh1 = v(u, 3, 255f),
+                            ranges = o.optJSONArray("ch")?.takeIf { it.length() == 4 }?.let { ch ->
+                                List(4) { c ->
+                                    val a = ch.optJSONArray(c)
+                                    com.example.data.model.BlendIfRange(
+                                        v(a, 0, 0f), v(a, 1, 0f), v(a, 2, 255f), v(a, 3, 255f),
+                                        v(a, 4, 0f), v(a, 5, 0f), v(a, 6, 255f), v(a, 7, 255f)
+                                    )
+                                }
+                            }
                         )
                     } ?: com.example.data.model.BlendIf(),
+                    fillOpacity = layerObj.optDouble("fillOpacity", 1.0).toFloat().coerceIn(0f, 1f),
+                    blendChannels = layerObj.optInt("blendChannels", 7) and 7,
+                    knockout = layerObj.optInt("knockout", 0).coerceIn(0, 2),
+                    style = layerObj.optJSONObject("style")?.let { o ->
+                        val d = com.example.data.model.LayerStyle()
+                        fun f(k: String, v: Float) = o.optDouble(k, v.toDouble()).toFloat()
+                        com.example.data.model.LayerStyle(
+                            shadowOn = o.optBoolean("sh", false), shadowColor = o.optInt("shC", d.shadowColor),
+                            shadowOpacity = f("shO", d.shadowOpacity), shadowAngle = f("shA", d.shadowAngle),
+                            shadowDistance = f("shD", d.shadowDistance), shadowSpread = f("shS", d.shadowSpread), shadowSize = f("shZ", d.shadowSize),
+                            glowOn = o.optBoolean("og", false), glowColor = o.optInt("ogC", d.glowColor), glowOpacity = f("ogO", d.glowOpacity),
+                            glowSpread = f("ogS", d.glowSpread), glowSize = f("ogZ", d.glowSize),
+                            innerGlowOn = o.optBoolean("ig", false), innerGlowColor = o.optInt("igC", d.innerGlowColor),
+                            innerGlowOpacity = f("igO", d.innerGlowOpacity), innerGlowChoke = f("igS", d.innerGlowChoke),
+                            innerGlowSize = f("igZ", d.innerGlowSize), innerGlowCenter = o.optBoolean("igM", false),
+                            strokeOn = o.optBoolean("st", false), strokeColor = o.optInt("stC", d.strokeColor), strokeOpacity = f("stO", d.strokeOpacity),
+                            strokeSize = f("stZ", d.strokeSize), strokePosition = o.optInt("stP", 0).coerceIn(0, 2)
+                        )
+                    } ?: com.example.data.model.LayerStyle(),
                     skewX = layerObj.optDouble("skewX", 0.0).toFloat(),
                     skewY = layerObj.optDouble("skewY", 0.0).toFloat(),
                     distort = layerObj.optJSONArray("distort")?.takeIf { it.length() == 8 }?.let { a ->

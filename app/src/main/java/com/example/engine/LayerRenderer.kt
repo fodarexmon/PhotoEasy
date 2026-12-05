@@ -228,7 +228,12 @@ object LayerRenderer {
         /** Document-space selection limiting [proEffectPreview], as the real effect is limited. */
         proEffectMask: Bitmap? = null,
         /** Renders only the members of this group (internal: groups are drawn as one unit). */
-        groupLevel: String? = null
+        groupLevel: String? = null,
+        /** Internal (Pass Through groups): the image the members are drawn onto. */
+        seed: Bitmap? = null,
+        /** Internal (knockout): what Deep and Shallow knockouts reveal (null = transparent). */
+        knockDeep: Bitmap? = null,
+        knockShallow: Bitmap? = null
     ): Bitmap {
         coroutineContext.ensureActive()
         FilterLibrary.ensureLoaded(context)
@@ -270,8 +275,28 @@ object LayerRenderer {
             bmp
         }
 
+        if (seed != null && !seed.isRecycled) {
+            Canvas(composite).drawBitmap(seed, null, android.graphics.Rect(0, 0, targetW, targetH),
+                Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) })
+        }
+
         val canvas = Canvas(composite)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        // Knockout: Deep reveals the bottom layer (Photoshop's Background), else transparency;
+        // Shallow reveals what was under the group (at the top level, the same as Deep).
+        val anyKnockout = allLayers.any { it.knockout != 0 && it.isVisible }
+        var deepLocal: Bitmap? = null
+        var clearBase: Bitmap? = null
+        fun clear(): Bitmap = clearBase ?: Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888).also {
+            it.eraseColor(backgroundColor ?: Color.TRANSPARENT); clearBase = it
+        }
+        fun knockFor(l: Layer): Bitmap? = when (l.knockout) {
+            com.example.data.model.Knockout.DEEP -> knockDeep ?: deepLocal ?: clear()
+            com.example.data.model.Knockout.SHALLOW ->
+                if (groupLevel == null) knockDeep ?: deepLocal ?: clear() else knockShallow ?: clear()
+            else -> null
+        }
 
         try {
             val docW = width
@@ -286,9 +311,34 @@ object LayerRenderer {
                     while (j < layers.size && layers[j].isClipped) j++
                 }
                 val clipped = if (j > i + 1) layers.subList(i + 1, j) else emptyList()
+                // What is drawn under the second top-level layer is what a Deep knockout reveals.
+                if (anyKnockout && groupLevel == null && knockDeep == null && deepLocal == null && i > 0) {
+                    deepLocal = composite.copy(Bitmap.Config.ARGB_8888, false)
+                }
                 i = j
                 // A hidden base hides its clipped layers too (as in Photoshop).
                 if (!layer.isVisible || layer.opacity <= 0.01f) continue
+
+                if (layer.type == LayerType.GROUP && layer.blendMode == BlendModeType.PASS_THROUGH && clipped.isEmpty() && layer.style.isEmpty() &&
+                    layer.adjustments.isIdentity() && layer.filter == com.example.data.model.FilterType.NONE && layer.lutId == null
+                ) {
+                    // Pass Through: the members blend straight into the image under the group.
+                    val before = composite.copy(Bitmap.Config.ARGB_8888, false)
+                    try {
+                        val after = renderCompositeCanvas(
+                            context, allLayers, width, height, includeBackground = false, backgroundColor = null,
+                            maxPreviewDimension = maxPreviewDimension, activeSelectionMask = activeSelectionMask,
+                            selectedLayerId = selectedLayerId, proEffectPreview = proEffectPreview,
+                            proEffectMask = proEffectMask, groupLevel = layer.id, seed = before,
+                            knockDeep = if (anyKnockout) knockDeep ?: deepLocal ?: clear() else null, knockShallow = before
+                        )
+                        try {
+                            coroutineContext.ensureActive()
+                            mixPassThrough(composite, before, after, layer, docW, docH)
+                        } finally { after.recycle() }
+                    } finally { before.recycle() }
+                    continue
+                }
 
                 if (layer.type == LayerType.GROUP) {
                     // The group's members composited on their own, then drawn as one layer with
@@ -297,7 +347,8 @@ object LayerRenderer {
                         context, allLayers, width, height, includeBackground = false, backgroundColor = null,
                         maxPreviewDimension = maxPreviewDimension, activeSelectionMask = activeSelectionMask,
                         selectedLayerId = selectedLayerId, proEffectPreview = proEffectPreview,
-                        proEffectMask = proEffectMask, groupLevel = layer.id
+                        proEffectMask = proEffectMask, groupLevel = layer.id,
+                        knockDeep = if (anyKnockout) knockDeep ?: deepLocal ?: clear() else null
                     )
                     var groupBmp = sub
                     try {
@@ -312,7 +363,7 @@ object LayerRenderer {
                             drawClippedLayer(context, groupBmp, c, targetW, targetH, scaleRatio, docW, docH, currentJob,
                                 if (c.id == selectedLayerId) activeSelectionMask else null)
                         }
-                        drawBlended(canvas, composite, groupBmp, layer.blendMode, layer.opacity, paint, layer.blendIf)
+                        drawStyled(canvas, composite, groupBmp, layer, paint, scaleRatio, knockFor(layer))
                     } finally {
                         if (!sub.isRecycled) sub.recycle()
                         if (!groupBmp.isRecycled) groupBmp.recycle()
@@ -331,7 +382,7 @@ object LayerRenderer {
                             // A masked adjustment layer only affects the revealed area; the hidden
                             // area becomes transparent and the composite below shows through unchanged.
                             applyLayerMask(Canvas(adjustedComposite), layer, adjustedComposite.width, adjustedComposite.height, docW, docH)
-                            drawBlended(canvas, composite, adjustedComposite, layer.blendMode, layer.opacity, paint, layer.blendIf)
+                            drawLayerBlended(canvas, composite, adjustedComposite, layer, paint, knockFor(layer))
                         } finally {
                             if (!copy.isRecycled) copy.recycle()
                             if (!adjustedComposite.isRecycled) adjustedComposite.recycle()
@@ -358,7 +409,7 @@ object LayerRenderer {
                             if (c.id == selectedLayerId) activeSelectionMask else null)
                     }
                     coroutineContext.ensureActive()
-                    drawBlended(canvas, composite, layerBitmap, layer.blendMode, layer.opacity, paint, layer.blendIf)
+                    drawStyled(canvas, composite, layerBitmap, layer, paint, scaleRatio, knockFor(layer))
                 } finally {
                     if (pooled) releaseScratch(layerBitmap)
                     else if (!layerBitmap.isRecycled) layerBitmap.recycle()
@@ -371,6 +422,9 @@ object LayerRenderer {
                 composite.recycle()
             }
             throw e
+        } finally {
+            deepLocal?.recycle()
+            clearBase?.recycle()
         }
 
         return composite
@@ -466,7 +520,7 @@ object LayerRenderer {
                 adjusted = applyLook(copy, c, currentJob, scaleRatio.coerceAtMost(1f))
                 applyLayerMask(Canvas(adjusted), c, adjusted.width, adjusted.height, docW, docH)
                 Canvas(adjusted).drawBitmap(base, 0f, 0f, keepBaseAlpha)
-                drawBlended(Canvas(base), base, adjusted, c.blendMode, c.opacity, paint, c.blendIf)
+                drawLayerBlended(Canvas(base), base, adjusted, c, paint)
             } finally {
                 if (!copy.isRecycled) copy.recycle()
                 if (!adjusted.isRecycled) adjusted.recycle()
@@ -476,7 +530,7 @@ object LayerRenderer {
         val cb = renderSingleLayerToBitmap(context, c, targetW, targetH, scaleRatio, selectionForLayer) ?: return
         try {
             Canvas(cb).drawBitmap(base, 0f, 0f, keepBaseAlpha)
-            drawBlended(Canvas(base), base, cb, c.blendMode, c.opacity, paint, c.blendIf)
+            drawLayerBlended(Canvas(base), base, cb, c, paint)
         } finally {
             if (!cb.isRecycled) cb.recycle()
         }
@@ -1095,26 +1149,96 @@ object LayerRenderer {
      */
     private fun drawBlended(
         canvas: Canvas, target: Bitmap, layerBitmapIn: Bitmap, mode: BlendModeType, opacity: Float, paint: Paint,
-        blendIf: com.example.data.model.BlendIf = com.example.data.model.BlendIf()
+        blendIf: com.example.data.model.BlendIf = com.example.data.model.BlendIf(),
+        fill: Float = 1f, channels: Int = 7, knockBase: Bitmap? = null
     ) {
         // Blend If: the layer's pixels fade out by their own value and the value under them.
         val layerBitmap = if (blendIf.isIdentity()) layerBitmapIn else BlendIfEngine.apply(layerBitmapIn, target, blendIf)
         try {
-            drawBlendedPlain(canvas, target, layerBitmap, mode, opacity, paint)
+            val m = if (mode == BlendModeType.PASS_THROUGH) BlendModeType.NORMAL else mode
+            if (fill < 0.999f || (channels and 7) != 7 || knockBase != null) {
+                // Fill, Advanced Blending channels and knockout are composited per pixel.
+                BlendMath.compose(target, layerBitmap, m, opacity, fill, channels, knockBase)
+            } else {
+                drawBlendedPlain(canvas, target, layerBitmap, m, opacity, paint)
+            }
         } finally {
             if (layerBitmap !== layerBitmapIn && !layerBitmap.isRecycled) layerBitmap.recycle()
         }
     }
+
+    /**
+     * Draws [layer]'s bitmap with its Layer Style: Drop Shadow and Outer Glow under it, Inner
+     * Glow and Stroke into it (Fill fades only the layer's own pixels), then the layer with all
+     * its blending options.
+     */
+    private fun drawStyled(canvas: Canvas, target: Bitmap, bmpIn: Bitmap, layer: Layer, paint: Paint, scale: Float, knockBase: Bitmap?) {
+        val st = layer.style
+        if (st.isEmpty()) { drawLayerBlended(canvas, target, bmpIn, layer, paint, knockBase); return }
+        for ((fx, mode) in LayerStyles.behind(bmpIn, st, scale)) {
+            try { drawBlended(canvas, target, fx, mode, layer.opacity, paint) } finally { fx.recycle() }
+        }
+        val bmp = if (bmpIn.isMutable) bmpIn else bmpIn.copy(Bitmap.Config.ARGB_8888, true)
+        try {
+            LayerStyles.applyOnLayer(bmp, st, scale, layer.fillOpacity)
+            drawBlended(canvas, target, bmp, layer.blendMode, layer.opacity, paint, layer.blendIf, 1f, layer.blendChannels, knockBase)
+        } finally {
+            if (bmp !== bmpIn) bmp.recycle()
+        }
+    }
+
+    /** Draws [layer]'s bitmap with all its blending options (mode, opacity, Fill, Blend If, channels). */
+    private fun drawLayerBlended(canvas: Canvas, target: Bitmap, bmp: Bitmap, layer: Layer, paint: Paint, knockBase: Bitmap? = null) =
+        drawBlended(canvas, target, bmp, layer.blendMode, layer.opacity, paint, layer.blendIf,
+            layer.fillOpacity, layer.blendChannels, knockBase)
 
     private fun drawBlendedPlain(canvas: Canvas, target: Bitmap, layerBitmap: Bitmap, mode: BlendModeType, opacity: Float, paint: Paint) {
         if (mode == BlendModeType.LINEAR_LIGHT) {
             FrequencySeparation.linearLight(target, layerBitmap, opacity)
             return
         }
+        // Modes the platform lacks (or lacks before Android 10) are computed per pixel.
+        if (BlendMath.needsSoftware(mode, 1f, 7, false)) {
+            BlendMath.compose(target, layerBitmap, mode, opacity)
+            return
+        }
         paint.alpha = (opacity * 255).toInt().coerceIn(0, 255)
         applyBlendMode(paint, mode)
         canvas.drawBitmap(layerBitmap, 0f, 0f, paint)
     }
+
+    /**
+     * Pass Through group: [after] (the members drawn straight onto the image below) replaces
+     * [composite] where the group shows, by its opacity and mask; elsewhere [before] stays.
+     */
+    private fun mixPassThrough(composite: Bitmap, before: Bitmap, after: Bitmap, layer: Layer, docW: Int, docH: Int) {
+        val w = composite.width; val h = composite.height
+        val op = layer.opacity.coerceIn(0f, 1f)
+        val cov = if (layer.maskBitmap != null && layer.isMaskEnabled) Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+            it.eraseColor(Color.WHITE)
+            applyLayerMask(Canvas(it), layer, w, h, docW, docH)
+        } else null
+        try {
+            if (cov == null && op >= 0.999f) {
+                Canvas(composite).drawBitmap(after, 0f, 0f, Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) })
+                return
+            }
+            ImageProcessor.parallelRows(h) { y0, y1 ->
+                val a = IntArray(w); val b = IntArray(w); val c = if (cov != null) IntArray(w) else null
+                for (y in y0 until y1) {
+                    before.getPixels(a, 0, w, 0, y, w, 1)
+                    after.getPixels(b, 0, w, 0, y, w, 1)
+                    if (c != null) cov!!.getPixels(c, 0, w, 0, y, w, 1)
+                    for (x in 0 until w) {
+                        val t = op * (if (c != null) (c[x] ushr 24) / 255f else 1f)
+                        if (t > 0f) a[x] = if (t >= 1f) b[x] else mixArgb(a[x], b[x], t)
+                    }
+                    composite.setPixels(a, 0, w, 0, y, w, 1)
+                }
+            }
+        } finally { cov?.recycle() }
+    }
+
 
     /** Applies [layer]'s adjustments, filter and LUT (its "look") to [input]; returns [input] or a new bitmap. */
     /**
@@ -1149,7 +1273,8 @@ object LayerRenderer {
                 BlendModeType.SATURATION -> android.graphics.BlendMode.SATURATION
                 BlendModeType.COLOR -> android.graphics.BlendMode.COLOR
                 BlendModeType.LUMINOSITY -> android.graphics.BlendMode.LUMINOSITY
-                BlendModeType.LINEAR_LIGHT -> android.graphics.BlendMode.SRC_OVER // computed in drawBlended
+                // Computed per pixel (BlendMath); never drawn by the platform.
+                else -> android.graphics.BlendMode.SRC_OVER
             }
         } else {
             paint.xfermode = when (mode) {
@@ -1161,10 +1286,8 @@ object LayerRenderer {
                 BlendModeType.LIGHTEN -> PorterDuffXfermode(PorterDuff.Mode.LIGHTEN)
                 BlendModeType.ADD -> PorterDuffXfermode(PorterDuff.Mode.ADD)
                 // On API < 29, unsupported modes safely fallback to clean normal composition rather than garbled XOR/OVERLAY
-                BlendModeType.SOFT_LIGHT, BlendModeType.HARD_LIGHT, BlendModeType.DIFFERENCE,
-                BlendModeType.COLOR_DODGE, BlendModeType.COLOR_BURN, BlendModeType.EXCLUSION,
-                BlendModeType.HUE, BlendModeType.SATURATION, BlendModeType.COLOR,
-                BlendModeType.LUMINOSITY, BlendModeType.LINEAR_LIGHT -> PorterDuffXfermode(PorterDuff.Mode.SRC_OVER)
+                // The rest are computed per pixel (BlendMath) on API < 29.
+                else -> PorterDuffXfermode(PorterDuff.Mode.SRC_OVER)
             }
         }
     }

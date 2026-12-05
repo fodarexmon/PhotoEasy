@@ -76,6 +76,10 @@ fun RetouchPanel(
     onSizeChange: (Float) -> Unit,
     onBrushChange: (RetouchBrush) -> Unit,
     onPickSourceChange: (Boolean) -> Unit,
+    /** Clone Source panel: saved sources (5 slots) and the one in use. */
+    cloneSources: List<Boolean> = List(5) { false },
+    cloneSlot: Int = 0,
+    onCloneSlot: (Int) -> Unit = {},
     onSelectArea: () -> Unit,
     patchSelecting: Boolean = true,
     onPatchSelectingChange: (Boolean) -> Unit = {},
@@ -160,6 +164,7 @@ fun RetouchPanel(
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.retouch_select_area), fontSize = 12.sp)
             }
+            PatchOptionsSection(brush.patch) { onBrushChange(brush.copy(patch = it)) }
         } else if (tool == RetouchTool.BRUSH || tool == RetouchTool.ERASER) {
             if (tool == RetouchTool.BRUSH) {
                 ColorPickRow(brush.fillColor, isFillPicking, onFillPickingChange, { customColor = 1 }) { onBrushChange(brush.copy(fillColor = it)) }
@@ -184,6 +189,7 @@ fun RetouchPanel(
             Text(stringResource(R.string.heal_info), color = Color.LightGray, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
             RSlider(R.string.retouch_size, sizeDp, 4f..200f, "${sizeDp.roundToInt()} dp", onSizeChange)
+            HealOptionsSection(brush.heal) { onBrushChange(brush.copy(heal = it)) }
         } else if (tool == RetouchTool.FILL) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(FillMode.COLOR to R.string.fill_mode_color, FillMode.GRADIENT to R.string.fill_mode_gradient, FillMode.PATTERN to R.string.fill_mode_pattern)
@@ -306,6 +312,7 @@ fun RetouchPanel(
                         fontSize = 11.sp
                     )
                 }
+                CloneOptionsSection(brush.clone, cloneSources, cloneSlot, onCloneSlot) { onBrushChange(brush.copy(clone = it)) }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -340,4 +347,221 @@ private fun RSlider(label: Int, value: Float, range: ClosedFloatingPointRange<Fl
         Text(valueText, color = IndigoPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
     Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onValue, valueRange = range)
+}
+
+
+/** Patch options (Photoshop's options bar): Normal or Content-Aware, and their settings. */
+@Composable
+private fun PatchOptionsSection(o: com.example.engine.PatchOptions, onChange: (com.example.engine.PatchOptions) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(
+                selected = !o.contentAware, onClick = { onChange(o.copy(contentAware = false)) },
+                label = { Text(stringResource(R.string.patch_mode_normal), fontSize = 12.sp) },
+                modifier = Modifier.weight(1f).testTag("patch_normal")
+            )
+            FilterChip(
+                selected = o.contentAware, onClick = { onChange(o.copy(contentAware = true)) },
+                label = { Text(stringResource(R.string.patch_mode_content_aware), fontSize = 12.sp) },
+                modifier = Modifier.weight(1f).testTag("patch_content_aware")
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(
+                selected = !o.destination, onClick = { onChange(o.copy(destination = false)) },
+                label = { Text(stringResource(R.string.patch_source), fontSize = 12.sp) },
+                modifier = Modifier.weight(1f).testTag("patch_source")
+            )
+            FilterChip(
+                selected = o.destination, onClick = { onChange(o.copy(destination = true)) },
+                label = { Text(stringResource(R.string.patch_destination), fontSize = 12.sp) },
+                modifier = Modifier.weight(1f).testTag("patch_destination")
+            )
+        }
+        Text(
+            stringResource(if (o.destination) R.string.patch_destination_hint else R.string.patch_source_hint),
+            color = Color.Gray, fontSize = 11.sp
+        )
+        if (!o.contentAware) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.patch_transparent), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Switch(checked = o.transparent, onCheckedChange = { onChange(o.copy(transparent = it)) }, modifier = Modifier.testTag("patch_transparent"))
+            }
+            PatchStepSlider(R.string.patch_diffusion, o.diffusion, 1..7) { onChange(o.copy(diffusion = it)) }
+        } else {
+            PatchStepSlider(R.string.patch_structure, o.structure, 1..7) { onChange(o.copy(structure = it)) }
+            PatchStepSlider(R.string.patch_color, o.color, 0..10) { onChange(o.copy(color = it)) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.patch_sample_all), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Switch(checked = o.sampleAllLayers, onCheckedChange = { onChange(o.copy(sampleAllLayers = it)) }, modifier = Modifier.testTag("patch_sample_all"))
+        }
+        if (o.sampleAllLayers) Text(stringResource(R.string.patch_sample_all_hint), color = Color.Gray, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun PatchStepSlider(label: Int, value: Int, range: IntRange, onChange: (Int) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth()) {
+            Text(stringResource(label), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text("$value", color = IndigoPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        Slider(
+            value = value.toFloat(), onValueChange = { onChange(it.roundToInt().coerceIn(range)) },
+            valueRange = range.first.toFloat()..range.last.toFloat(), steps = (range.last - range.first - 1).coerceAtLeast(0),
+            colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary),
+            modifier = Modifier.height(32.dp)
+        )
+    }
+}
+
+
+/** Spot Healing options: type, blend mode, brush hardness, Sample All Layers. */
+@Composable
+private fun HealOptionsSection(o: com.example.engine.HealOptions, onChange: (com.example.engine.HealOptions) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.heal_type), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                com.example.engine.HealType.CONTENT_AWARE to R.string.heal_type_content_aware,
+                com.example.engine.HealType.PROXIMITY to R.string.heal_type_proximity,
+                com.example.engine.HealType.CREATE_TEXTURE to R.string.heal_type_texture
+            ).forEach { (t, label) ->
+                FilterChip(selected = o.type == t, onClick = { onChange(o.copy(type = t)) },
+                    label = { Text(stringResource(label), fontSize = 11.sp, maxLines = 2) },
+                    modifier = Modifier.weight(1f).heightIn(min = 40.dp).testTag("heal_type_${t.name.lowercase()}"))
+            }
+        }
+        Text(
+            stringResource(when (o.type) {
+                com.example.engine.HealType.CONTENT_AWARE -> R.string.heal_type_content_aware_hint
+                com.example.engine.HealType.PROXIMITY -> R.string.heal_type_proximity_hint
+                com.example.engine.HealType.CREATE_TEXTURE -> R.string.heal_type_texture_hint
+            }),
+            color = Color.Gray, fontSize = 11.sp
+        )
+        Text(stringResource(R.string.heal_mode), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                com.example.engine.HealBlend.NORMAL to R.string.heal_mode_normal, com.example.engine.HealBlend.REPLACE to R.string.heal_mode_replace,
+                com.example.engine.HealBlend.MULTIPLY to R.string.heal_mode_multiply, com.example.engine.HealBlend.SCREEN to R.string.heal_mode_screen,
+                com.example.engine.HealBlend.DARKEN to R.string.heal_mode_darken, com.example.engine.HealBlend.LIGHTEN to R.string.heal_mode_lighten,
+                com.example.engine.HealBlend.COLOR to R.string.heal_mode_color, com.example.engine.HealBlend.LUMINOSITY to R.string.heal_mode_luminosity
+            ).forEach { (md, label) ->
+                FilterChip(selected = o.mode == md, onClick = { onChange(o.copy(mode = md)) },
+                    label = { Text(stringResource(label), fontSize = 11.sp) }, modifier = Modifier.testTag("heal_mode_${md.name.lowercase()}"))
+            }
+        }
+        if (o.mode != com.example.engine.HealBlend.REPLACE) {
+            Row(Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.heal_hardness), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text("${(o.hardness * 100).roundToInt()}%", color = IndigoPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            Slider(value = o.hardness, onValueChange = { onChange(o.copy(hardness = it)) },
+                colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary), modifier = Modifier.height(32.dp))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.patch_sample_all), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Switch(checked = o.sampleAllLayers, onCheckedChange = { onChange(o.copy(sampleAllLayers = it)) }, modifier = Modifier.testTag("heal_sample_all"))
+        }
+        if (o.sampleAllLayers) Text(stringResource(R.string.patch_sample_all_hint), color = Color.Gray, fontSize = 11.sp)
+    }
+}
+
+
+/** Clone Stamp options and the Clone Source panel (slots, source transform, overlay). */
+@Composable
+private fun CloneOptionsSection(
+    o: com.example.engine.CloneOptions, slots: List<Boolean>, slot: Int, onSlot: (Int) -> Unit,
+    onChange: (com.example.engine.CloneOptions) -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        // Sources.
+        Text(stringResource(R.string.clone_sources), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            (0 until 5).forEach { i ->
+                FilterChip(
+                    selected = slot == i, onClick = { onSlot(i) },
+                    label = { Text("${i + 1}" + if (slots.getOrNull(i) == true) " ●" else "", fontSize = 12.sp) },
+                    modifier = Modifier.weight(1f).testTag("clone_slot_$i")
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.clone_aligned), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Switch(checked = o.aligned, onCheckedChange = { onChange(o.copy(aligned = it)) }, modifier = Modifier.testTag("clone_aligned"))
+        }
+        Text(stringResource(if (o.aligned) R.string.clone_aligned_hint else R.string.clone_not_aligned_hint), color = Color.Gray, fontSize = 11.sp)
+        // Sample.
+        Text(stringResource(R.string.clone_sample), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                com.example.engine.CloneSample.CURRENT to R.string.clone_sample_current,
+                com.example.engine.CloneSample.CURRENT_AND_BELOW to R.string.clone_sample_below,
+                com.example.engine.CloneSample.ALL to R.string.clone_sample_all
+            ).forEach { (sm, label) ->
+                FilterChip(selected = o.sample == sm, onClick = { onChange(o.copy(sample = sm)) },
+                    label = { Text(stringResource(label), fontSize = 11.sp, maxLines = 2) },
+                    modifier = Modifier.weight(1f).heightIn(min = 40.dp).testTag("clone_sample_${sm.name.lowercase()}"))
+            }
+        }
+        // Flow and mode.
+        Row(Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.clone_flow), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text("${(o.flow * 100).roundToInt()}%", color = IndigoPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        Slider(value = o.flow, onValueChange = { onChange(o.copy(flow = it.coerceAtLeast(0.01f))) },
+            colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary), modifier = Modifier.height(32.dp))
+        Text(stringResource(R.string.heal_mode), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                com.example.engine.HealBlend.NORMAL to R.string.heal_mode_normal,
+                com.example.engine.HealBlend.DARKEN to R.string.heal_mode_darken, com.example.engine.HealBlend.LIGHTEN to R.string.heal_mode_lighten,
+                com.example.engine.HealBlend.MULTIPLY to R.string.heal_mode_multiply, com.example.engine.HealBlend.SCREEN to R.string.heal_mode_screen,
+                com.example.engine.HealBlend.COLOR to R.string.heal_mode_color, com.example.engine.HealBlend.LUMINOSITY to R.string.heal_mode_luminosity
+            ).forEach { (md, label) ->
+                FilterChip(selected = o.mode == md, onClick = { onChange(o.copy(mode = md)) },
+                    label = { Text(stringResource(label), fontSize = 11.sp) }, modifier = Modifier.testTag("clone_mode_${md.name.lowercase()}"))
+            }
+        }
+        // Source transform.
+        Text(stringResource(R.string.clone_transform), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+        CloneNumberSlider(R.string.clone_scale, o.scaleX, 10f..400f, "%") { v -> onChange(o.copy(scaleX = v, scaleY = v)) }
+        CloneNumberSlider(R.string.clone_rotation, o.rotation, -180f..180f, "°") { v -> onChange(o.copy(rotation = v)) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = o.flipH, onClick = { onChange(o.copy(flipH = !o.flipH)) },
+                label = { Text(stringResource(R.string.clone_flip_h), fontSize = 11.sp) }, modifier = Modifier.weight(1f).testTag("clone_flip_h"))
+            FilterChip(selected = o.flipV, onClick = { onChange(o.copy(flipV = !o.flipV)) },
+                label = { Text(stringResource(R.string.clone_flip_v), fontSize = 11.sp) }, modifier = Modifier.weight(1f).testTag("clone_flip_v"))
+            TextButton(onClick = { onChange(o.copy(scaleX = 100f, scaleY = 100f, rotation = 0f, flipH = false, flipV = false)) }) {
+                Text(stringResource(R.string.warp_reset), fontSize = 11.sp)
+            }
+        }
+        // Overlay.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.clone_overlay), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Switch(checked = o.overlay, onCheckedChange = { onChange(o.copy(overlay = it)) }, modifier = Modifier.testTag("clone_overlay"))
+        }
+        if (o.overlay) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.clone_overlay_clipped), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Switch(checked = o.overlayClipped, onCheckedChange = { onChange(o.copy(overlayClipped = it)) })
+            }
+            CloneNumberSlider(R.string.clone_overlay_opacity, o.overlayOpacity * 100f, 10f..90f, "%") { v -> onChange(o.copy(overlayOpacity = v / 100f)) }
+            Text(stringResource(R.string.clone_overlay_hint), color = Color.Gray, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun CloneNumberSlider(label: Int, value: Float, range: ClosedFloatingPointRange<Float>, unit: String, onChange: (Float) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth()) {
+            Text(stringResource(label), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text("${value.roundToInt()}$unit", color = IndigoPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+        Slider(value = value.coerceIn(range), onValueChange = onChange, valueRange = range,
+            colors = SliderDefaults.colors(thumbColor = IndigoPrimary, activeTrackColor = IndigoPrimary), modifier = Modifier.height(32.dp))
+    }
 }
