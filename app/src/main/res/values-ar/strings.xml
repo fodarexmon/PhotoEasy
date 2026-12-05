@@ -1442,4 +1442,10 @@
     <string name="fx_pos_inside">داخل</string>
     <string name="fx_pos_center">منتصف</string>
     <string name="fx_clear">مسح الكل</string>
+    <string name="adj_auto_tone">تناغم آلي</string>
+    <string name="adj_auto_contrast">تباين آلي</string>
+    <string name="adj_auto_color">تلوين آلي</string>
+    <string name="status_auto_tone">تم التناغم الآلي (كل قناة مُدّت على حدة كما في فوتوشوب)</string>
+    <string name="status_auto_contrast">تم التباين الآلي</string>
+    <string name="status_auto_color">تم التلوين الآلي</string>
 </resources>

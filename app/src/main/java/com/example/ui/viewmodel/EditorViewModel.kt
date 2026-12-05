@@ -3085,6 +3085,61 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** The last Smart Auto found visible noise. */
     private var smartAutoNoisy = false
 
+    /**
+     * Photoshop's Auto Tone / Auto Contrast / Auto Color on the selected layer: exact Levels
+     * curves from its pixels (an adjustment layer: from what is under it). Replaces the
+     * layer's curves; with a selection, goes to a clipped adjustment layer masked by it.
+     */
+    fun applyAutoLevels(mode: com.example.engine.AutoLevels.Mode) {
+        val proj = _uiState.value.currentProject ?: return
+        val idx = _uiState.value.selectedLayerIndex
+        if (idx !in proj.layers.indices) return
+        val layer = proj.layers[idx]
+        if (layer.isLocked) {
+            _uiState.value = _uiState.value.copy(statusMessage = tr(R.string.status_layer_locked))
+            return
+        }
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_analyzing_image))
+            var src: Bitmap? = null
+            try {
+                val own = layer.bitmap?.takeIf { layer.type == LayerType.IMAGE && !it.isRecycled }?.let { visiblePart(layer, it) }
+                src = withContext(Dispatchers.Default) {
+                    own?.let { ImageProcessor.scaleBitmapToMaxDimension(it, 1024) } ?: LayerRenderer.renderCompositeCanvas(
+                        getApplication(), proj.layers.subList(0, idx), proj.width, proj.height,
+                        includeBackground = true, maxPreviewDimension = 1024
+                    )
+                }
+                saveHistoryState()
+                val curIdx = proj.layers.indexOf(layer)
+                val look = if (curIdx >= 0) selectionLookLayer(proj, curIdx) else null
+                val target = look ?: layer
+                val adj = withContext(Dispatchers.Default) {
+                    com.example.engine.AutoLevels.analyze(src!!, if (look != null) ColorAdjustments() else layer.adjustments, mode)
+                }
+                target.adjustments = adj
+                if (look != null) proj.layers.add(curIdx + 1, look)
+                smartAutoSession = null
+                commitProjectMutation(
+                    selectedLayerIndex = if (look != null) curIdx + 1 else _uiState.value.selectedLayerIndex,
+                    statusMessage = tr(when (mode) {
+                        com.example.engine.AutoLevels.Mode.TONE -> R.string.status_auto_tone
+                        com.example.engine.AutoLevels.Mode.CONTRAST -> R.string.status_auto_contrast
+                        com.example.engine.AutoLevels.Mode.COLOR -> R.string.status_auto_color
+                    }),
+                    transformState = { it.copy(isProcessing = false, smartAutoStrength = null) }
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_smart_auto_failed))
+            } finally {
+                val p = layer.bitmap
+                src?.let { if (it !== p && !it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
     fun applySmartAutoCorrection() {
         val proj = _uiState.value.currentProject ?: return
         val idx = _uiState.value.selectedLayerIndex

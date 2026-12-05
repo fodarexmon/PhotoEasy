@@ -887,6 +887,7 @@ fun EditorScreen(
                                 },
                                 onAdjustmentsCommit = onCommitHistoryState,
                                 onSmartAutoClick = onSmartAutoClick,
+                                onAutoLevels = { m -> viewModel.applyAutoLevels(m) },
                                 onResetAll = {
                                     onUpdateLookTransient { l -> l.adjustments = ColorAdjustments() }
                                     onCommitHistoryState()

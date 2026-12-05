@@ -1438,4 +1438,10 @@
     <string name="fx_pos_inside">Inside</string>
     <string name="fx_pos_center">Center</string>
     <string name="fx_clear">Clear all</string>
+    <string name="adj_auto_tone">Auto Tone</string>
+    <string name="adj_auto_contrast">Auto Contrast</string>
+    <string name="adj_auto_color">Auto Color</string>
+    <string name="status_auto_tone">Auto Tone applied (each channel stretched, as in Photoshop)</string>
+    <string name="status_auto_contrast">Auto Contrast applied</string>
+    <string name="status_auto_color">Auto Color applied</string>
 </resources>
