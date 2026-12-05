@@ -47,12 +47,14 @@ fun SmartFilterDialog(
     fun set(n: SmartFilter) { f = n; onChange(n) }
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        // Clear of the system bars; the controls scroll and the buttons stay visible.
+        val maxPanel = minOf(520f, androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).dp
+        Box(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.BottomCenter) {
             Column(
-                Modifier.fillMaxWidth().widthIn(max = 560.dp).heightIn(max = 520.dp).padding(8.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(StudioSurface)
-                    .verticalScroll(rememberScrollState()).padding(14.dp)
+                Modifier.fillMaxWidth().widthIn(max = 560.dp).heightIn(max = maxPanel).padding(8.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(StudioSurface).padding(14.dp)
             ) {
+              Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Text(stringResource(R.string.smart_filter_edit, proEffectLabel(f.effect)), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Spacer(Modifier.height(8.dp))
                 ProEffectControls(f.effect, f.params) { set(f.copy(params = it)) }
@@ -72,6 +74,7 @@ fun SmartFilterDialog(
                             label = { Text(stringResource(m.resId), fontSize = 12.sp) })
                     }
                 }
+              }
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Spacer(Modifier.weight(1f))

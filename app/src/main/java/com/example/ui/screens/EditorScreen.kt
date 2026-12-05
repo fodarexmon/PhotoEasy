@@ -1863,13 +1863,19 @@ fun EditorScreen(
 
     if (showLiquify) {
         val liqLayer = project.layers.getOrNull(selectedLayerIndex)
-        val liqSource = liqLayer?.bitmap?.takeIf { !it.isRecycled && liqLayer.type == com.example.data.model.LayerType.IMAGE }
+        val liqWhole = liqLayer?.bitmap?.takeIf { !it.isRecycled && liqLayer.type == com.example.data.model.LayerType.IMAGE }
+        // After a crop only the part of the layer on the canvas is shown and edited.
+        val liqSource = remember(liqWhole, project.width, project.height) { liqWhole?.let { viewModel.visiblePart(liqLayer!!, it) } }
+        DisposableEffect(liqSource) { onDispose { liqSource?.let { if (it !== liqWhole && !it.isRecycled) it.recycle() } } }
         if (liqSource == null) {
             showLiquify = false
         } else {
             // Outside the selection is frozen (Photoshop's Liquify on a selection).
             val liqSelection = remember(liqSource, uiState.selectionMask, hasActiveSelectionCached) {
-                if (!hasActiveSelectionCached) null else viewModel.selectionOnLayerPreview(liqLayer!!)
+                if (!hasActiveSelectionCached) null else viewModel.selectionOnLayerPreview(liqLayer!!)?.let { m ->
+                    val r = viewModel.visibleLayerRect(liqLayer!!, m.width, m.height)
+                    if (r == null) m else Bitmap.createBitmap(m, r.left, r.top, r.width(), r.height()).also { if (it !== m) m.recycle() }
+                }
             }
             DisposableEffect(liqSelection) { onDispose { liqSelection?.let { if (!it.isRecycled) it.recycle() } } }
             com.example.ui.components.LiquifyDialog(

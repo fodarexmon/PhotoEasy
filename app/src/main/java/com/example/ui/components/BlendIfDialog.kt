@@ -68,12 +68,15 @@ fun BlendIfDialog(
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         // Keep the canvas visible behind the panel.
         (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        // Clear of the status and navigation bars; at most ~60% of the screen so the canvas stays
+        // visible. The options scroll, the buttons always stay at the bottom of the panel.
+        val maxPanel = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).dp
+        Box(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.BottomCenter) {
             Column(
-                Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(8.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(StudioSurface)
-                    .verticalScroll(rememberScrollState()).padding(14.dp)
+                Modifier.fillMaxWidth().widthIn(max = 560.dp).heightIn(max = maxPanel).padding(8.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(StudioSurface).padding(14.dp)
             ) {
+              Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).testTag("blend_opt_scroll")) {
                 Text(stringResource(R.string.blending_options_title), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Spacer(Modifier.height(6.dp))
                 // Fill opacity.
@@ -135,6 +138,7 @@ fun BlendIfDialog(
                     onChange = { v -> setRange(r.copy(underLow0 = v[0], underLow1 = v[1], underHigh0 = v[2], underHigh1 = v[3])) }
                 )
                 Text(stringResource(R.string.blend_if_hint), color = Color.Gray, fontSize = 11.sp)
+              }
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { set(BlendingOptions()) }, modifier = Modifier.testTag("blend_if_reset")) { Text(stringResource(R.string.action_reset)) }

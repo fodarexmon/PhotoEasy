@@ -3103,7 +3103,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 // A small image is enough for analysis. An adjustment layer is analysed on what is
                 // below it; an image layer on its own pixels.
-                val own = layer.bitmap?.takeIf { layer.type == LayerType.IMAGE && !it.isRecycled }
+                // After a crop, only the part of the layer on the canvas is judged.
+                val own = layer.bitmap?.takeIf { layer.type == LayerType.IMAGE && !it.isRecycled }?.let { visiblePart(layer, it) }
                 src = withContext(Dispatchers.Default) {
                     own?.let { ImageProcessor.scaleBitmapToMaxDimension(it, 1024) } ?: LayerRenderer.renderCompositeCanvas(
                         getApplication(),
@@ -5573,6 +5574,55 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         return try { SelectionEngine.mapDocumentMaskToLayerLocal(sel, layer, proj.width, proj.height) } catch (e: Throwable) { null }
     }
 
+    /**
+     * The part of [layer]'s pixels (a [bw] x [bh] bitmap) that is on the canvas, i.e. what a crop
+     * left of it; null when all of it shows or it cannot be cut (free distort / skew). Tools that
+     * build on the photo (colorize, makeup, smart face, Smart Auto) work on this part only.
+     */
+    fun visibleLayerRect(layer: Layer, bw: Int, bh: Int): android.graphics.Rect? {
+        val proj = _uiState.value.currentProject ?: return null
+        if (bw <= 1 || bh <= 1) return null
+        if (layer.distort != null || kotlin.math.abs(layer.skewX) > 0.01f || kotlin.math.abs(layer.skewY) > 0.01f) return null
+        val m = SelectionEngine.getLayerMatrixForSize(layer, bw.toFloat(), bh.toFloat(), proj.width, proj.height)
+        val inv = Matrix()
+        if (!m.invert(inv)) return null
+        val pts = floatArrayOf(0f, 0f, proj.width.toFloat(), 0f, proj.width.toFloat(), proj.height.toFloat(), 0f, proj.height.toFloat())
+        inv.mapPoints(pts)
+        val l = (kotlin.math.floor(minOf(pts[0], pts[2], pts[4], pts[6])).toInt() - 2).coerceIn(0, bw)
+        val t = (kotlin.math.floor(minOf(pts[1], pts[3], pts[5], pts[7])).toInt() - 2).coerceIn(0, bh)
+        val r = (kotlin.math.ceil(maxOf(pts[0], pts[2], pts[4], pts[6])).toInt() + 2).coerceIn(0, bw)
+        val b = (kotlin.math.ceil(maxOf(pts[1], pts[3], pts[5], pts[7])).toInt() + 2).coerceIn(0, bh)
+        if (r - l < 8 || b - t < 8) return null
+        if (l == 0 && t == 0 && r == bw && b == bh) return null
+        return android.graphics.Rect(l, t, r, b)
+    }
+
+    /** [bmp] cut to [r] (a new bitmap), or [bmp] itself when [r] is null. */
+    private fun cutTo(bmp: Bitmap, r: android.graphics.Rect?): Bitmap =
+        if (r == null) bmp else Bitmap.createBitmap(bmp, r.left, r.top, r.width(), r.height())
+
+    /**
+     * Places [n] (a copy of [layer]) so pixels cut from [sub] of [layer]'s [bw] x [bh] pixels sit
+     * exactly where they are now; returns its content size for [commitDestructiveBitmap].
+     */
+    private fun placeOnPart(n: Layer, layer: Layer, sub: android.graphics.Rect?, bw: Int, bh: Int): Pair<Float, Float> {
+        val cw = layer.intrinsicDocumentWidth(); val ch = layer.intrinsicDocumentHeight()
+        if (sub == null) return cw to ch
+        val du = (sub.exactCenterX() - bw / 2f) * cw / bw * layer.scaleX
+        val dv = (sub.exactCenterY() - bh / 2f) * ch / bh * layer.scaleY
+        val rad = Math.toRadians(layer.rotation.toDouble())
+        val c = kotlin.math.cos(rad).toFloat(); val sn = kotlin.math.sin(rad).toFloat()
+        val dx = du * c - dv * sn; val dy = du * sn + dv * c
+        n.positionX = layer.positionX + dx
+        n.positionY = layer.positionY + dy
+        // A linked mask follows its layer's placement: shift its anchor by the same amount.
+        n.maskAnchor = layer.maskAnchor?.let { it.copy(x = it.x + dx, y = it.y + dy) }
+        return cw * sub.width() / bw to ch * sub.height() / bh
+    }
+
+    /** The selected layer's preview pixels as far as they are on the canvas (for the Liquify dialog). */
+    fun visiblePart(layer: Layer, bmp: Bitmap): Bitmap = cutTo(bmp, visibleLayerRect(layer, bmp.width, bmp.height))
+
         fun canLiquifySelectedLayer(): Boolean {
         val layer = _uiState.value.currentProject?.layers?.getOrNull(_uiState.value.selectedLayerIndex) ?: return false
         val msg = when {
@@ -5603,11 +5653,24 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             var historySaved = false
             try {
                 src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                // After a crop only the part on the canvas was edited (the dialog showed that part).
+                val sub = visibleLayerRect(layer, src!!.width, src!!.height)
                 out = withContext(Dispatchers.Default) {
-                    engine.applyFull(src!!, isCancelled = { job?.isCancelled == true }) { f ->
-                        viewModelScope.launch(Dispatchers.Main) {
-                            if (_uiState.value.proEffectProgress != null) _uiState.value = _uiState.value.copy(proEffectProgress = f * 0.95f)
+                    val part = cutTo(src!!, sub)
+                    val warped = try {
+                        engine.applyFull(part, isCancelled = { job?.isCancelled == true }) { f ->
+                            viewModelScope.launch(Dispatchers.Main) {
+                                if (_uiState.value.proEffectProgress != null) _uiState.value = _uiState.value.copy(proEffectProgress = f * 0.95f)
+                            }
                         }
+                    } finally { if (part !== src && !part.isRecycled) part.recycle() }
+                    if (sub == null) warped else {
+                        // The edited part back into the whole layer.
+                        val whole = src!!.copy(Bitmap.Config.ARGB_8888, true)
+                        android.graphics.Canvas(whole).drawBitmap(warped, sub.left.toFloat(), sub.top.toFloat(),
+                            android.graphics.Paint().apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC) })
+                        warped.recycle()
+                        whole
                     }
                 }
                 saveHistoryState()
@@ -5835,7 +5898,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             var colored: Bitmap? = null
             var historySaved = false
             try {
-                full = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                val whole = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                // After a crop only the part on the canvas is colorized (and the model's attention
+                // is not spent on what was cut away).
+                val ww = whole.width; val wh = whole.height
+                val sub = visibleLayerRect(layer, ww, wh)
+                full = cutTo(whole, sub)
+                if (full !== whole && whole !== layer.bitmap && !whole.isRecycled) whole.recycle()
                 looked = withContext(Dispatchers.Default) { com.example.engine.LayerRenderer.applyLayerLook(full!!, layer) }
                 colored = withContext(Dispatchers.Default) { com.example.engine.ai.AiColorizer.colorize(ctx, looked!!, intensity) }
                 val n = layer.copy(
@@ -5849,10 +5918,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     // Part of the "after": Before/After hides it and shows the image below.
                     isEffectResult = true
                 )
-                if (!commitDestructiveBitmap(proj, n, colored!!, layer.intrinsicDocumentWidth(), layer.intrinsicDocumentHeight(), "colorize")) {
+                n.maskAnchor = layer.maskAnchor
+                val (ncw, nch) = placeOnPart(n, layer, sub, ww, wh)
+                if (!commitDestructiveBitmap(proj, n, colored!!, ncw, nch, "colorize")) {
                     throw java.io.IOException("Save failed")
                 }
-                n.maskAnchor = layer.maskAnchor
                 saveHistoryState()
                 historySaved = true
                 proj.layers.add(idx + 1, n)
@@ -5881,9 +5951,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun openMakeup() {
         val proj = _uiState.value.currentProject ?: return
         val layer = proj.layers.getOrNull(_uiState.value.selectedLayerIndex) ?: return
-        val bmp = layer.bitmap?.takeIf { !it.isRecycled && layer.type == LayerType.IMAGE } ?: return
+        val whole = layer.bitmap?.takeIf { !it.isRecycled && layer.type == LayerType.IMAGE } ?: return
         viewModelScope.launch {
             val looked = withContext(Dispatchers.Default) {
+                // After a crop: only the part on the canvas (faces cut away are not made up).
+                val bmp = visiblePart(layer, whole)
                 try { com.example.engine.LayerRenderer.applyLayerLook(bmp, layer) } catch (e: Throwable) { bmp }
             }
             _uiState.value = _uiState.value.copy(makeupSource = looked)
@@ -5915,7 +5987,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             var only: Bitmap? = null
             var historySaved = false
             try {
-                full = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                val whole = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                val ww = whole.width; val wh = whole.height
+                val sub = visibleLayerRect(layer, ww, wh)
+                full = cutTo(whole, sub)
+                if (full !== whole && whole !== layer.bitmap && !whole.isRecycled) whole.recycle()
                 looked = withContext(Dispatchers.Default) { com.example.engine.LayerRenderer.applyLayerLook(full!!, layer) }
                 val s = looked!!.width / workWidth.coerceAtLeast(1).toFloat()
                 made = withContext(Dispatchers.Default) { com.example.engine.Makeup.render(looked!!, faces.map { it.scaled(s) }, settings) }
@@ -5930,10 +6006,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     textConfig = layer.textConfig.copy(), distort = layer.distort?.copyOf(),
                     isEffectResult = true
                 )
-                if (!commitDestructiveBitmap(proj, n, only!!, layer.intrinsicDocumentWidth(), layer.intrinsicDocumentHeight(), "makeup")) {
+                n.maskAnchor = layer.maskAnchor
+                val (ncw, nch) = placeOnPart(n, layer, sub, ww, wh)
+                if (!commitDestructiveBitmap(proj, n, only!!, ncw, nch, "makeup")) {
                     throw java.io.IOException("Save failed")
                 }
-                n.maskAnchor = layer.maskAnchor
                 saveHistoryState()
                 historySaved = true
                 proj.layers.add(idx + 1, n)
