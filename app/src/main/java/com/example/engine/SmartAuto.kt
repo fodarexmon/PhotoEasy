@@ -230,12 +230,13 @@ object SmartAuto {
         var conf = 1f / (1f + spread / max(10f, abs(mt) * 0.5f))
         // One-colour scenes (forest, coloured wall, a pet): few neutrals to trust.
         if (st.neutralFrac < 0.08f && skinColor == null) conf *= 0.4f
-        var temp = mt * 0.7f * conf
+        var temp = mt * 0.85f * conf
         var tint = mi * 0.5f * conf
         if (scene == Scene.SUNSET || scene == Scene.NIGHT) temp = temp.coerceAtLeast(-5f)
         if (st.warmFrac > 0.15f) temp = temp.coerceAtLeast(-8f)
         val lim = when {
-            st.neutralFrac >= 0.2f || skinColor != null -> 45f
+            st.neutralFrac >= 0.2f -> 60f
+            skinColor != null -> 45f
             st.neutralFrac >= 0.1f -> 30f
             else -> 12f
         }
@@ -304,6 +305,8 @@ object SmartAuto {
                 Scene.HIGH_KEY -> max(m0, 170)
                 else -> 118
             }
+            // A well-exposed picture keeps its brightness.
+            if (m0 in 100..150 && scene != Scene.HIGH_KEY && scene != Scene.NIGHT && scene != Scene.LOW_KEY) target = m0
             if (scene != Scene.HIGH_KEY && m0 > target) target = if (m0 < 175) max(target, (m0 - (m0 - target) * 0.5f).toInt()) else 150
             // With faces, the faces are metered (pleasant skin level).
             val useFaces = sk0 != null
@@ -357,8 +360,8 @@ object SmartAuto {
             val st2 = measure(px2, w, h)
             val sk2 = if (useFaces) skin(px2, w, h, faces) else null
             val (t2, ti2) = whiteBalance(st2, scene, sk2?.first)
-            var temp = delta.temperature + (t2 * 0.5f).coerceIn(-12f, 12f)
-            var tint = delta.tint + (ti2 * 0.5f).coerceIn(-12f, 12f)
+            var temp = delta.temperature + (t2 * 0.7f).coerceIn(-20f, 20f)
+            var tint = delta.tint + (ti2 * 0.7f).coerceIn(-20f, 20f)
             if (scene == Scene.SUNSET || scene == Scene.NIGHT) { temp = temp.coerceAtLeast(-6f); tint = tint.coerceIn(-6f, 6f) }
             delta = delta.copy(
                 temperature = temp, tint = tint,
