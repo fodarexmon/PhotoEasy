@@ -2281,69 +2281,6 @@ fun CanvasView(
                 }
             }
 
-            // 5c. Magnifier loupe: shows the area under the finger enlarged in a corner, so the finger
-            // never hides what is being selected.
-            val loupeTouch = liveTouchCursor
-            val loupeBmp = compositeBitmap
-            val loupeTool = activeTool == ActiveTool.SELECTION || activeTool == ActiveTool.OBJECT_REMOVAL || activeTool == ActiveTool.RETOUCH || isEditingSelectedMask ||
-                (activeTool == ActiveTool.CROP_PERSPECTIVE && isPerspectiveActive)
-            if (loupeTouch != null && loupeTool && loupeBmp != null && !loupeBmp.isRecycled) {
-                val loupeR = 58.dp.toPx()
-                val margin = 14.dp.toPx()
-                val zoomFactor = 2.5f
-                val onRight = loupeTouch.x < canvasW / 2f && loupeTouch.y < loupeR * 2f + margin * 3f
-                val lc = if (onRight) Offset(canvasW - margin - loupeR, margin + loupeR) else Offset(margin + loupeR, margin + loupeR)
-                val docX = (loupeTouch.x - startX) / targetDrawW * pW
-                val docY = (loupeTouch.y - startY) / targetDrawH * pH
-                val screenPerDoc = scale * zoomFactor
-                val bmpPerDoc = loupeBmp.width / pW
-                val halfDoc = loupeR / screenPerDoc
-                // Source rect (bitmap px), clamped to the bitmap; destination adjusted to match.
-                val sL = ((docX - halfDoc) * bmpPerDoc).coerceIn(0f, loupeBmp.width.toFloat())
-                val sT = ((docY - halfDoc) * bmpPerDoc).coerceIn(0f, loupeBmp.height.toFloat())
-                val sR = ((docX + halfDoc) * bmpPerDoc).coerceIn(0f, loupeBmp.width.toFloat())
-                val sB = ((docY + halfDoc) * bmpPerDoc).coerceIn(0f, loupeBmp.height.toFloat())
-                val loupePath = Path().apply { addOval(androidx.compose.ui.geometry.Rect(lc, loupeR)) }
-                drawCircle(Color.Black.copy(alpha = 0.35f), radius = loupeR + 3.dp.toPx(), center = lc + Offset(0f, 2.dp.toPx()))
-                clipPath(loupePath) {
-                    drawRect(CheckerDark, Offset(lc.x - loupeR, lc.y - loupeR), Size(loupeR * 2, loupeR * 2))
-                    if (sR - sL >= 1f && sB - sT >= 1f) {
-                        val dL = lc.x + (sL / bmpPerDoc - docX) * screenPerDoc
-                        val dT = lc.y + (sT / bmpPerDoc - docY) * screenPerDoc
-                        val dW = (sR - sL) / bmpPerDoc * screenPerDoc
-                        val dH = (sB - sT) / bmpPerDoc * screenPerDoc
-                        drawImage(
-                            image = loupeBmp.asImageBitmap(),
-                            srcOffset = androidx.compose.ui.unit.IntOffset(sL.toInt(), sT.toInt()),
-                            srcSize = androidx.compose.ui.unit.IntSize((sR - sL).toInt().coerceAtLeast(1), (sB - sT).toInt().coerceAtLeast(1)),
-                            dstOffset = androidx.compose.ui.unit.IntOffset(dL.toInt(), dT.toInt()),
-                            dstSize = androidx.compose.ui.unit.IntSize(dW.toInt().coerceAtLeast(1), dH.toInt().coerceAtLeast(1))
-                        )
-                    }
-                    // The stroke / outline in progress, magnified.
-                    if (currentPoints.size > 1) {
-                        val lp = Path()
-                        currentPoints.forEachIndexed { i, p ->
-                            val o = Offset(lc.x + (p.x - docX) * screenPerDoc, lc.y + (p.y - docY) * screenPerDoc)
-                            if (i == 0) lp.moveTo(o.x, o.y) else lp.lineTo(o.x, o.y)
-                        }
-                        drawPath(lp, Color.Black.copy(alpha = 0.6f), style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-                        drawPath(lp, CyanAccent, style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-                    }
-                    // Brush footprint (true size on the image, magnified) and a precise crosshair.
-                    val brushRing = (effectiveBrushSizeDp.dp.toPx() / 2f) * zoomFactor
-                    if (brushRing < loupeR) {
-                        drawCircle(Color.White.copy(alpha = 0.9f), radius = brushRing, center = lc, style = Stroke(width = 1.dp.toPx()))
-                    }
-                    val ch = 7.dp.toPx()
-                    drawLine(Color.Black, Offset(lc.x - ch, lc.y), Offset(lc.x + ch, lc.y), strokeWidth = 3.dp.toPx())
-                    drawLine(Color.Black, Offset(lc.x, lc.y - ch), Offset(lc.x, lc.y + ch), strokeWidth = 3.dp.toPx())
-                    drawLine(Color.White, Offset(lc.x - ch, lc.y), Offset(lc.x + ch, lc.y), strokeWidth = 1.2.dp.toPx())
-                    drawLine(Color.White, Offset(lc.x, lc.y - ch), Offset(lc.x, lc.y + ch), strokeWidth = 1.2.dp.toPx())
-                }
-                drawCircle(Color.White, radius = loupeR, center = lc, style = Stroke(width = 2.dp.toPx()))
-            }
-
             // 5d. Magic wand tolerance bubble while dragging.
             wandBubble?.let { (pos, tol) ->
                 val bc = Offset(pos.x, (pos.y - 64.dp.toPx()).coerceAtLeast(28.dp.toPx()))
@@ -2726,6 +2663,84 @@ fun CanvasView(
                     drawLine(handleColor, Offset(scL, midY - barHalf), Offset(scL, midY + barHalf), strokeWidth = handleThickness)
                     drawLine(handleColor, Offset(scR, midY - barHalf), Offset(scR, midY + barHalf), strokeWidth = handleThickness)
                 }
+            }
+
+            // 10. Magnifier loupe: shows the area under the finger enlarged in a corner, so the finger
+            // never hides what is being selected. Drawn last so no overlay (dimming, grids) covers it.
+            val loupeTouch = liveTouchCursor
+            val loupeBmp = compositeBitmap
+            val loupeTool = activeTool == ActiveTool.SELECTION || activeTool == ActiveTool.OBJECT_REMOVAL || activeTool == ActiveTool.RETOUCH || isEditingSelectedMask ||
+                (activeTool == ActiveTool.CROP_PERSPECTIVE && isPerspectiveActive)
+            // Perspective crop: the loupe follows the corner being dragged (the finger grabs it from
+            // up to 44dp away, and the corner stops at the image edge) and shows the crop outline.
+            val loupeCorner = if (activeTool == ActiveTool.CROP_PERSPECTIVE && isPerspectiveActive &&
+                activePerspectiveHandle in 0..3 && perspectiveCorners.size >= 4) perspectiveCorners[activePerspectiveHandle] else null
+            if (loupeTouch != null && loupeTool && loupeBmp != null && !loupeBmp.isRecycled) {
+                val loupeR = 58.dp.toPx()
+                val margin = 14.dp.toPx()
+                val zoomFactor = 2.5f
+                val focus = loupeCorner?.let { Offset(startX + it.x / pW * targetDrawW, startY + it.y / pH * targetDrawH) } ?: loupeTouch
+                val onRight = focus.x < canvasW / 2f && focus.y < loupeR * 2f + margin * 3f
+                val lc = if (onRight) Offset(canvasW - margin - loupeR, margin + loupeR) else Offset(margin + loupeR, margin + loupeR)
+                val docX = (focus.x - startX) / targetDrawW * pW
+                val docY = (focus.y - startY) / targetDrawH * pH
+                val screenPerDoc = scale * zoomFactor
+                val bmpPerDoc = loupeBmp.width / pW
+                val halfDoc = loupeR / screenPerDoc
+                // Source rect (bitmap px), clamped to the bitmap; destination adjusted to match.
+                val sL = ((docX - halfDoc) * bmpPerDoc).coerceIn(0f, loupeBmp.width.toFloat())
+                val sT = ((docY - halfDoc) * bmpPerDoc).coerceIn(0f, loupeBmp.height.toFloat())
+                val sR = ((docX + halfDoc) * bmpPerDoc).coerceIn(0f, loupeBmp.width.toFloat())
+                val sB = ((docY + halfDoc) * bmpPerDoc).coerceIn(0f, loupeBmp.height.toFloat())
+                val loupePath = Path().apply { addOval(androidx.compose.ui.geometry.Rect(lc, loupeR)) }
+                drawCircle(Color.Black.copy(alpha = 0.35f), radius = loupeR + 3.dp.toPx(), center = lc + Offset(0f, 2.dp.toPx()))
+                clipPath(loupePath) {
+                    drawRect(CheckerDark, Offset(lc.x - loupeR, lc.y - loupeR), Size(loupeR * 2, loupeR * 2))
+                    if (sR - sL >= 1f && sB - sT >= 1f) {
+                        val dL = lc.x + (sL / bmpPerDoc - docX) * screenPerDoc
+                        val dT = lc.y + (sT / bmpPerDoc - docY) * screenPerDoc
+                        val dW = (sR - sL) / bmpPerDoc * screenPerDoc
+                        val dH = (sB - sT) / bmpPerDoc * screenPerDoc
+                        drawImage(
+                            image = loupeBmp.asImageBitmap(),
+                            srcOffset = androidx.compose.ui.unit.IntOffset(sL.toInt(), sT.toInt()),
+                            srcSize = androidx.compose.ui.unit.IntSize((sR - sL).toInt().coerceAtLeast(1), (sB - sT).toInt().coerceAtLeast(1)),
+                            dstOffset = androidx.compose.ui.unit.IntOffset(dL.toInt(), dT.toInt()),
+                            dstSize = androidx.compose.ui.unit.IntSize(dW.toInt().coerceAtLeast(1), dH.toInt().coerceAtLeast(1))
+                        )
+                    }
+                    // The stroke / outline in progress, magnified.
+                    if (currentPoints.size > 1) {
+                        val lp = Path()
+                        currentPoints.forEachIndexed { i, p ->
+                            val o = Offset(lc.x + (p.x - docX) * screenPerDoc, lc.y + (p.y - docY) * screenPerDoc)
+                            if (i == 0) lp.moveTo(o.x, o.y) else lp.lineTo(o.x, o.y)
+                        }
+                        drawPath(lp, Color.Black.copy(alpha = 0.6f), style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                        drawPath(lp, CyanAccent, style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    }
+                    // The perspective crop outline (outside dimmed, as on the canvas) and its corners.
+                    if (loupeCorner != null) {
+                        val q = perspectiveCorners.take(4).map { Offset(lc.x + (it.x - docX) * screenPerDoc, lc.y + (it.y - docY) * screenPerDoc) }
+                        val qp = Path().apply { moveTo(q[0].x, q[0].y); for (k in 1..3) lineTo(q[k].x, q[k].y); close() }
+                        val outside = Path.combine(PathOperation.Difference,
+                            Path().apply { addRect(androidx.compose.ui.geometry.Rect(lc.x - loupeR, lc.y - loupeR, lc.x + loupeR, lc.y + loupeR)) }, qp)
+                        drawPath(outside, Color.Black.copy(alpha = 0.45f))
+                        drawPath(qp, Color.Black.copy(alpha = 0.6f), style = Stroke(width = 2.5.dp.toPx()))
+                        drawPath(qp, CyanAccent, style = Stroke(width = 1.2.dp.toPx()))
+                    }
+                    // Brush footprint (true size on the image, magnified) and a precise crosshair.
+                    val brushRing = (effectiveBrushSizeDp.dp.toPx() / 2f) * zoomFactor
+                    if (loupeCorner == null && brushRing < loupeR) {
+                        drawCircle(Color.White.copy(alpha = 0.9f), radius = brushRing, center = lc, style = Stroke(width = 1.dp.toPx()))
+                    }
+                    val ch = 7.dp.toPx()
+                    drawLine(Color.Black, Offset(lc.x - ch, lc.y), Offset(lc.x + ch, lc.y), strokeWidth = 3.dp.toPx())
+                    drawLine(Color.Black, Offset(lc.x, lc.y - ch), Offset(lc.x, lc.y + ch), strokeWidth = 3.dp.toPx())
+                    drawLine(Color.White, Offset(lc.x - ch, lc.y), Offset(lc.x + ch, lc.y), strokeWidth = 1.2.dp.toPx())
+                    drawLine(Color.White, Offset(lc.x, lc.y - ch), Offset(lc.x, lc.y + ch), strokeWidth = 1.2.dp.toPx())
+                }
+                drawCircle(Color.White, radius = loupeR, center = lc, style = Stroke(width = 2.dp.toPx()))
             }
         }
     }

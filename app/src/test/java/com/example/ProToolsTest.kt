@@ -147,6 +147,19 @@ class ProToolsTest {
     }
 
     @Test
+    fun `smart auto brightens a dark photo with a bright lamp instead of darkening it`() {
+        // Dark room, coloured objects, a small very bright lamp (the usual low-light phone photo).
+        val img = scene { x, y, v ->
+            if ((x - 75) * (x - 75) + (y - 18) * (y - 18) < 36) Color.rgb(255, 245, 220)
+            else Color.rgb((10 + v * 0.22).toInt(), (8 + v * 0.18).toInt(), (6 + v * 0.14).toInt())
+        }
+        val (res, out) = corrected(img)
+        assertTrue("brighter: ${medianLuma(out)} vs ${medianLuma(img)}", medianLuma(out) > medianLuma(img) + 35)
+        assertTrue("exposure ${res.delta.exposure}", res.delta.exposure > 30f)
+        assertTrue("no contrast that darkens the shadows: ${res.delta.contrast}", res.delta.contrast <= 0f)
+    }
+
+    @Test
     fun `smart auto removes a colour cast from a neutral scene`() {
         val img = scene { _, _, v -> Color.rgb((v * 0.8).toInt(), (v * 0.9).toInt(), (v * 1.0 + 25).toInt().coerceAtMost(255)) }
         val (res, out) = corrected(img)
@@ -172,11 +185,13 @@ class ProToolsTest {
         val (rs, outSnow) = corrected(snow)
         assertEquals(com.example.engine.SmartAuto.Scene.HIGH_KEY, rs.scene)
         assertTrue("snow not darkened: ${medianLuma(outSnow)} vs ${medianLuma(snow)}", medianLuma(outSnow) >= medianLuma(snow) - 3)
-        // Night: mostly dark with bright lights; may be lifted a little, not turned into day.
+        // Night: mostly dark with bright lights; clearly lifted (the lights do not hold it dark),
+        // but not turned into day.
         val night = scene { x, y, v -> if ((x / 12 + y / 12) % 7 == 0) grey(245) else grey(8 + v / 12) }
         val (rn, outNight) = corrected(night)
         assertEquals(com.example.engine.SmartAuto.Scene.NIGHT, rn.scene)
-        assertTrue("night stays dark: ${medianLuma(outNight)}", medianLuma(outNight) < 70)
+        assertTrue("night lifted: ${medianLuma(outNight)} vs ${medianLuma(night)}", medianLuma(outNight) > medianLuma(night) + 30)
+        assertTrue("night stays a night picture: ${medianLuma(outNight)}", medianLuma(outNight) < 110)
     }
 
     @Test
