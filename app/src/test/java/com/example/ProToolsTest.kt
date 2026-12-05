@@ -178,6 +178,23 @@ class ProToolsTest {
     }
 
     @Test
+    fun `smart auto keeps a black and white photo neutral and keeps its brightness`() {
+        // Washed-out grey portrait-like picture (mid 150, darkest 110).
+        val bw = scene { x, y, v -> grey(110 + v / 3 + if (x in 40..60 && y in 30..70) -10 else 0) }
+        val (res, out) = corrected(bw)
+        assertEquals(0f, res.delta.temperature, 0.01f)
+        assertEquals(0f, res.delta.tint, 0.01f)
+        assertEquals(0f, res.delta.vibrance, 0.01f)
+        assertTrue("stays light: ${medianLuma(out)} vs ${medianLuma(bw)}", kotlin.math.abs(medianLuma(out) - medianLuma(bw)) <= 8)
+        var minOut = 255; var minIn = 255
+        for (y in 0 until out.height) for (x in 0 until out.width) {
+            minOut = minOf(minOut, Color.red(out.getPixel(x, y))); minIn = minOf(minIn, Color.red(bw.getPixel(x, y)))
+            val c = out.getPixel(x, y); assertTrue(kotlin.math.abs(Color.red(c) - Color.blue(c)) <= 3)
+        }
+        assertTrue("deeper blacks: $minOut vs $minIn", minOut < minIn - 30)
+    }
+
+    @Test
     fun `smart auto removes a colour cast from a neutral scene`() {
         val img = scene { _, _, v -> Color.rgb((v * 0.8).toInt(), (v * 0.9).toInt(), (v * 1.0 + 25).toInt().coerceAtMost(255)) }
         val (res, out) = corrected(img)
