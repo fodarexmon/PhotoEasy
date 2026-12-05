@@ -490,8 +490,6 @@ class ProToolsTest {
 
     // --- Blend modes, Fill, channels, knockout, Pass Through ---------------------------------
 
-    private fun solid(w: Int, h: Int, c: Int) = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(c) }
-
     @Test
     fun `photoshop blend mode formulas`() {
         val m = com.example.engine.BlendMath
@@ -499,57 +497,55 @@ class ProToolsTest {
         fun one(mode: com.example.data.model.BlendModeType, d: Float, s: Float, fill: Float = 1f): Float {
             m.blend(mode, floatArrayOf(d, d, d), floatArrayOf(s, s, s), o, fill); return o[0]
         }
-        val T = com.example.data.model.BlendModeType
-        assertEquals(0.2f, one(T.LINEAR_BURN, 0.5f, 0.7f), 1e-4f)
-        assertEquals(0f, one(T.LINEAR_BURN, 0.2f, 0.3f), 1e-4f)
-        assertEquals(0.3f, one(T.SUBTRACT, 0.5f, 0.2f), 1e-4f)
-        assertEquals(1f, one(T.DIVIDE, 0.6f, 0.3f), 1e-4f)
-        assertEquals(0.5f, one(T.DIVIDE, 0.25f, 0.5f), 1e-4f)
-        assertEquals(0.4f, one(T.PIN_LIGHT, 0.8f, 0.2f), 1e-4f)   // min(0.8, 0.4)
-        assertEquals(0.6f, one(T.PIN_LIGHT, 0.2f, 0.8f), 1e-4f)   // max(0.2, 0.6)
-        assertEquals(1f, one(T.HARD_MIX, 0.6f, 0.5f), 0f)
-        assertEquals(0f, one(T.HARD_MIX, 0.4f, 0.5f), 0f)
+        assertEquals(0.2f, one(com.example.data.model.BlendModeType.LINEAR_BURN, 0.5f, 0.7f), 1e-4f)
+        assertEquals(0f, one(com.example.data.model.BlendModeType.LINEAR_BURN, 0.2f, 0.3f), 1e-4f)
+        assertEquals(0.3f, one(com.example.data.model.BlendModeType.SUBTRACT, 0.5f, 0.2f), 1e-4f)
+        assertEquals(1f, one(com.example.data.model.BlendModeType.DIVIDE, 0.6f, 0.3f), 1e-4f)
+        assertEquals(0.5f, one(com.example.data.model.BlendModeType.DIVIDE, 0.25f, 0.5f), 1e-4f)
+        assertEquals(0.4f, one(com.example.data.model.BlendModeType.PIN_LIGHT, 0.8f, 0.2f), 1e-4f)   // min(0.8, 0.4)
+        assertEquals(0.6f, one(com.example.data.model.BlendModeType.PIN_LIGHT, 0.2f, 0.8f), 1e-4f)   // max(0.2, 0.6)
+        assertEquals(1f, one(com.example.data.model.BlendModeType.HARD_MIX, 0.6f, 0.5f), 0f)
+        assertEquals(0f, one(com.example.data.model.BlendModeType.HARD_MIX, 0.4f, 0.5f), 0f)
         // Vivid Light: burn below half, dodge above.
-        assertEquals(0f, one(T.VIVID_LIGHT, 0.4f, 0.2f), 1e-4f)    // burn(0.4, 0.4) = 1 - 0.6/0.4 -> 0
-        assertEquals(0.8f, one(T.VIVID_LIGHT, 0.4f, 0.75f), 1e-4f) // dodge(0.4, 0.5) = 0.8
+        assertEquals(0f, one(com.example.data.model.BlendModeType.VIVID_LIGHT, 0.4f, 0.2f), 1e-4f)    // burn(0.4, 0.4) = 1 - 0.6/0.4 -> 0
+        assertEquals(0.8f, one(com.example.data.model.BlendModeType.VIVID_LIGHT, 0.4f, 0.75f), 1e-4f) // dodge(0.4, 0.5) = 0.8
         // Darker / Lighter Color pick a whole colour by luminosity.
-        m.blend(T.DARKER_COLOR, floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 0f, 1f), o)
+        m.blend(com.example.data.model.BlendModeType.DARKER_COLOR, floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 0f, 1f), o)
         assertEquals(listOf(0f, 0f, 1f), o.toList())
-        m.blend(T.LIGHTER_COLOR, floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 0f, 1f), o)
+        m.blend(com.example.data.model.BlendModeType.LIGHTER_COLOR, floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 0f, 1f), o)
         assertEquals(listOf(1f, 0f, 0f), o.toList())
         // Every mode is offered on every Android version, groups also get Pass Through.
-        assertTrue(T.getAvailableModes().containsAll(listOf(T.SOFT_LIGHT, T.DISSOLVE, T.HARD_MIX, T.DIVIDE)))
-        assertFalse(T.PASS_THROUGH in T.getAvailableModes())
-        assertEquals(T.PASS_THROUGH, T.getAvailableModes(group = true).first())
+        assertTrue(com.example.data.model.BlendModeType.getAvailableModes().containsAll(listOf(com.example.data.model.BlendModeType.SOFT_LIGHT, com.example.data.model.BlendModeType.DISSOLVE, com.example.data.model.BlendModeType.HARD_MIX, com.example.data.model.BlendModeType.DIVIDE)))
+        assertFalse(com.example.data.model.BlendModeType.PASS_THROUGH in com.example.data.model.BlendModeType.getAvailableModes())
+        assertEquals(com.example.data.model.BlendModeType.PASS_THROUGH, com.example.data.model.BlendModeType.getAvailableModes(group = true).first())
     }
 
     @Test
     fun `fill differs from opacity for the special eight and channels limit the blend`() {
         val m = com.example.engine.BlendMath
-        val T = com.example.data.model.BlendModeType
         val back = Color.rgb(100, 100, 100)
         val lay = solid(2, 2, Color.rgb(100, 100, 100))
         // Normal: Fill works like opacity.
         val t1 = solid(2, 2, Color.BLACK)
-        m.compose(t1, solid(2, 2, Color.WHITE), T.NORMAL, 1f, fill = 0.5f)
+        m.compose(t1, solid(2, 2, Color.WHITE), com.example.data.model.BlendModeType.NORMAL, 1f, fill = 0.5f)
         assertEquals(128, Color.red(t1.getPixel(0, 0)), 1)
         // Linear Dodge (Add): Fill 50% fades the layer to black (its neutral), not to transparent.
-        val byFill = solid(2, 2, back); m.compose(byFill, lay, T.ADD, 1f, fill = 0.5f)
-        val byOpacity = solid(2, 2, back); m.compose(byOpacity, lay, T.ADD, 0.5f)
+        val byFill = solid(2, 2, back); m.compose(byFill, lay, com.example.data.model.BlendModeType.ADD, 1f, fill = 0.5f)
+        val byOpacity = solid(2, 2, back); m.compose(byOpacity, lay, com.example.data.model.BlendModeType.ADD, 0.5f)
         assertEquals(150, Color.red(byFill.getPixel(0, 0)), 1)     // 100 + 100*0.5
         assertEquals(150, Color.red(byOpacity.getPixel(0, 0)), 1)  // same for Add
         // Color Burn: opacity 50% mixes the burned result back, Fill 50% burns with a lighter layer.
-        val cbFill = solid(2, 2, back); m.compose(cbFill, lay, T.COLOR_BURN, 1f, fill = 0.5f)
-        val cbOpacity = solid(2, 2, back); m.compose(cbOpacity, lay, T.COLOR_BURN, 0.5f)
+        val cbFill = solid(2, 2, back); m.compose(cbFill, lay, com.example.data.model.BlendModeType.COLOR_BURN, 1f, fill = 0.5f)
+        val cbOpacity = solid(2, 2, back); m.compose(cbOpacity, lay, com.example.data.model.BlendModeType.COLOR_BURN, 0.5f)
         assertNotEquals(Color.red(cbFill.getPixel(0, 0)), Color.red(cbOpacity.getPixel(0, 0)))
         // Fill 0 in Normal: nothing changes.
-        val none = solid(2, 2, back); m.compose(none, solid(2, 2, Color.RED), T.NORMAL, 1f, fill = 0f)
+        val none = solid(2, 2, back); m.compose(none, solid(2, 2, Color.RED), com.example.data.model.BlendModeType.NORMAL, 1f, fill = 0f)
         assertEquals(back, none.getPixel(0, 0))
         // Channels G and B only: red keeps the backdrop.
-        val ch = solid(2, 2, Color.rgb(10, 10, 10)); m.compose(ch, solid(2, 2, Color.WHITE), T.NORMAL, 1f, channels = 0b110)
+        val ch = solid(2, 2, Color.rgb(10, 10, 10)); m.compose(ch, solid(2, 2, Color.WHITE), com.example.data.model.BlendModeType.NORMAL, 1f, channels = 0b110)
         assertEquals(Color.rgb(10, 255, 255), ch.getPixel(0, 0))
         // Dissolve: pixels are either fully the layer or the backdrop.
-        val dis = solid(20, 20, Color.BLACK); m.compose(dis, solid(20, 20, Color.WHITE), T.DISSOLVE, 0.5f)
+        val dis = solid(20, 20, Color.BLACK); m.compose(dis, solid(20, 20, Color.WHITE), com.example.data.model.BlendModeType.DISSOLVE, 0.5f)
         var white = 0
         for (y in 0 until 20) for (x in 0 until 20) {
             val r = Color.red(dis.getPixel(x, y)); assertTrue(r == 0 || r == 255); if (r == 255) white++
