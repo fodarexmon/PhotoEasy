@@ -58,6 +58,8 @@ fun AdjustmentsPanel(
     onAdjustmentsChange: (ColorAdjustments) -> Unit,
     onAdjustmentsCommit: () -> Unit,
     onSmartAutoClick: () -> Unit,
+    /** Photoshop's Auto Tone / Contrast / Color; null hides the buttons. */
+    onAutoLevels: ((com.example.engine.AutoLevels.Mode) -> Unit)? = null,
     onResetAll: () -> Unit,
     onCompareChange: (Boolean) -> Unit = {},
     hasActiveSelection: Boolean = false,
@@ -255,6 +257,23 @@ fun AdjustmentsPanel(
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(stringResource(R.string.adj_reset_all), fontSize = 12.sp)
+                    }
+                }
+                if (onAutoLevels != null) {
+                    // Photoshop's exact Auto Tone / Contrast / Color (no scene judgement).
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            com.example.engine.AutoLevels.Mode.TONE to R.string.adj_auto_tone,
+                            com.example.engine.AutoLevels.Mode.CONTRAST to R.string.adj_auto_contrast,
+                            com.example.engine.AutoLevels.Mode.COLOR to R.string.adj_auto_color
+                        ).forEach { (m, label) ->
+                            OutlinedButton(
+                                onClick = { onAutoLevels(m) },
+                                modifier = Modifier.weight(1f).heightIn(min = 40.dp).testTag("btn_auto_${m.name.lowercase()}"),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text(stringResource(label), fontSize = 11.sp, maxLines = 1) }
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))

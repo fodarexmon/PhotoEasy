@@ -195,6 +195,30 @@ class ProToolsTest {
     }
 
     @Test
+    fun `auto tone stretches each channel like photoshop and auto contrast keeps colours`() {
+        // Five near-white stripes (the test image Photoshop turns into vivid colours).
+        val cols = intArrayOf(Color.rgb(254, 252, 255), Color.rgb(252, 253, 255), Color.rgb(252, 254, 253), Color.rgb(255, 254, 252), Color.rgb(255, 252, 252))
+        val img = Bitmap.createBitmap(50, 20, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 20) for (x in 0 until 50) img.setPixel(x, y, cols[x / 10])
+        val tone = com.example.engine.AutoLevels.analyze(img, ColorAdjustments(), com.example.engine.AutoLevels.Mode.TONE)
+        val out = com.example.engine.ImageProcessor.applyAdjustments(img, tone)
+        // Red stripe (x=45): red stays full, green and blue go to 0.
+        val red = out.getPixel(45, 10)
+        assertTrue("red ${Integer.toHexString(red)}", Color.red(red) > 240 && Color.green(red) < 15 && Color.blue(red) < 15)
+        // Blue stripe (x=15): blue full, red 0.
+        val blue = out.getPixel(15, 10)
+        assertTrue("blue ${Integer.toHexString(blue)}", Color.blue(blue) > 240 && Color.red(blue) < 15)
+        // Auto Contrast stretches the channels together: the stripes stay nearly white-ish greys, not saturated.
+        val con = com.example.engine.AutoLevels.analyze(img, ColorAdjustments(), com.example.engine.AutoLevels.Mode.CONTRAST)
+        assertEquals(ColorAdjustments().curvesRed, con.curvesRed)
+        // A full-range photo is left nearly unchanged by Auto Tone.
+        val full = scene { _, _, v -> grey(v) }
+        val t2 = com.example.engine.AutoLevels.analyze(full, ColorAdjustments(), com.example.engine.AutoLevels.Mode.TONE)
+        val o2 = com.example.engine.ImageProcessor.applyAdjustments(full, t2)
+        assertEquals(Color.red(full.getPixel(40, 40)).toFloat(), Color.red(o2.getPixel(40, 40)).toFloat(), 12f)
+    }
+
+    @Test
     fun `smart auto removes a colour cast from a neutral scene`() {
         val img = scene { _, _, v -> Color.rgb((v * 0.8).toInt(), (v * 0.9).toInt(), (v * 1.0 + 25).toInt().coerceAtMost(255)) }
         val (res, out) = corrected(img)
