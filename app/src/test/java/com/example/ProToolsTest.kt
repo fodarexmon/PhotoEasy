@@ -528,12 +528,12 @@ class ProToolsTest {
         // Normal: Fill works like opacity.
         val t1 = solid(2, 2, Color.BLACK)
         m.compose(t1, solid(2, 2, Color.WHITE), com.example.data.model.BlendModeType.NORMAL, 1f, fill = 0.5f)
-        assertEquals(128, Color.red(t1.getPixel(0, 0)), 1)
+        assertEquals(128f, (Color.red(t1.getPixel(0, 0))).toFloat(), 1f)
         // Linear Dodge (Add): Fill 50% fades the layer to black (its neutral), not to transparent.
         val byFill = solid(2, 2, back); m.compose(byFill, lay, com.example.data.model.BlendModeType.ADD, 1f, fill = 0.5f)
         val byOpacity = solid(2, 2, back); m.compose(byOpacity, lay, com.example.data.model.BlendModeType.ADD, 0.5f)
-        assertEquals(150, Color.red(byFill.getPixel(0, 0)), 1)     // 100 + 100*0.5
-        assertEquals(150, Color.red(byOpacity.getPixel(0, 0)), 1)  // same for Add
+        assertEquals(150f, (Color.red(byFill.getPixel(0, 0))).toFloat(), 1f)     // 100 + 100*0.5
+        assertEquals(150f, (Color.red(byOpacity.getPixel(0, 0))).toFloat(), 1f)  // same for Add
         // Color Burn: opacity 50% mixes the burned result back, Fill 50% burns with a lighter layer.
         val cbFill = solid(2, 2, back); m.compose(cbFill, lay, com.example.data.model.BlendModeType.COLOR_BURN, 1f, fill = 0.5f)
         val cbOpacity = solid(2, 2, back); m.compose(cbOpacity, lay, com.example.data.model.BlendModeType.COLOR_BURN, 0.5f)
@@ -587,9 +587,9 @@ class ProToolsTest {
             return runBlocking { com.example.engine.LayerRenderer.renderCompositeCanvas(context, layers, w, h, includeBackground = false) }.getPixel(1, 1)
         }
         // Pass Through: the member multiplies the background (200 * 128 / 255 ~ 100).
-        assertEquals(100, Color.red(render(com.example.data.model.BlendModeType.PASS_THROUGH)), 2)
+        assertEquals(100f, (Color.red(render(com.example.data.model.BlendModeType.PASS_THROUGH))).toFloat(), 2f)
         // Normal group: the member is blended inside the group alone, so it shows as it is.
-        assertEquals(128, Color.red(render(com.example.data.model.BlendModeType.NORMAL)), 2)
+        assertEquals(128f, (Color.red(render(com.example.data.model.BlendModeType.NORMAL))).toFloat(), 2f)
     }
 
     @Test
