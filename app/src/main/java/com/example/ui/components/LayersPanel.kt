@@ -188,6 +188,11 @@ fun LayersPanel(
     /** Document size, for thumbnails that show the layer as placed on the canvas. */
     documentWidth: Int = 0,
     documentHeight: Int = 0,
+    /** Fill opacity (Photoshop's Fill); null hides the slider. */
+    onFillChange: ((Float) -> Unit)? = null,
+    /** Live preview while browsing blend modes; [onBlendModeCommit] keeps the last one. */
+    onBlendModePreview: ((BlendModeType) -> Unit)? = null,
+    onBlendModeCommit: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showAddMenu by remember { mutableStateOf(false) }
@@ -321,19 +326,57 @@ fun LayersPanel(
                     ) {
                         Text(stringResource(selectedLayer.blendMode.resId), fontSize = 11.sp, maxLines = 1)
                     }
-                    DropdownMenu(expanded = showBlendMenu, onDismissRequest = { showBlendMenu = false }) {
-                        BlendModeType.getAvailableModes().forEach { mode ->
+                    DropdownMenu(
+                        expanded = showBlendMenu,
+                        onDismissRequest = { showBlendMenu = false; if (onBlendModePreview != null) onBlendModeCommit?.invoke() }
+                    ) {
+                        // Photoshop's order and sections. With a preview, a tap shows the mode on the
+                        // canvas at once and the menu stays open, to compare modes; closing keeps it.
+                        val modes = (if (selectedLayer.type == com.example.data.model.LayerType.GROUP)
+                            listOf<BlendModeType?>(BlendModeType.PASS_THROUGH) else emptyList()) + BlendModeType.ORDERED
+                        modes.forEach { mode ->
+                            if (mode == null) {
+                                HorizontalDivider(Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                                return@forEach
+                            }
+                            val current = mode == selectedLayer.blendMode
                             DropdownMenuItem(
                                 text = {
                                     Text(
                                         stringResource(mode.resId),
-                                        fontWeight = if (mode == selectedLayer.blendMode) FontWeight.Bold else FontWeight.Normal
+                                        fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (current) IndigoLight else Color.Unspecified
                                     )
                                 },
-                                onClick = { showBlendMenu = false; onBlendModeChange(mode) }
+                                modifier = Modifier.height(36.dp).testTag("blend_mode_${mode.name}"),
+                                onClick = {
+                                    if (onBlendModePreview != null) onBlendModePreview(mode)
+                                    else { showBlendMenu = false; onBlendModeChange(mode) }
+                                }
                             )
                         }
                     }
+                }
+            }
+
+            if (onFillChange != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(stringResource(R.string.layer_fill), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                    ThinSlider(
+                        value = selectedLayer.fillOpacity,
+                        onValueChange = onFillChange,
+                        onValueChangeFinished = { onOpacityCommit?.invoke() },
+                        modifier = Modifier.weight(1f).testTag("slider_layer_fill")
+                    )
+                    Text(
+                        "${(selectedLayer.fillOpacity * 100).roundToInt()}%",
+                        color = IndigoLight, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.width(38.dp)
+                    )
                 }
             }
 
@@ -834,7 +877,7 @@ fun LayersPanel(
                                             }
                                         )
                                     )
-                                    if (layer.blendMode != BlendModeType.NORMAL) append(" · ").append(stringResource(layer.blendMode.resId))
+                                    if (layer.blendMode != BlendModeType.NORMAL && layer.blendMode != BlendModeType.PASS_THROUGH) append(" · ").append(stringResource(layer.blendMode.resId))
                                     if (layer.opacity < 0.995f) append(" · ").append((layer.opacity * 100).roundToInt()).append('%')
                                     if (!layer.blendIf.isIdentity()) append(" · ").append(stringResource(R.string.blend_if_badge))
                                 }

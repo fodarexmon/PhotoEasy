@@ -1233,6 +1233,9 @@ fun EditorScreen(
                             },
                             onOpacityCommit = onCommitHistoryState,
                             onBlendModeChange = onBlendModeChange,
+                            onFillChange = { f -> onUpdateLayerTransient { l -> l.fillOpacity = f } },
+                            onBlendModePreview = { m -> onUpdateLayerTransient { l -> l.blendMode = m } },
+                            onBlendModeCommit = onCommitHistoryState,
                             onToggleVisibility = onToggleVisibility,
                             onToggleLock = onToggleLock,
                             onMoveUp = onMoveUp,
@@ -1834,8 +1837,14 @@ fun EditorScreen(
         val biLayer = project.layers.getOrNull(selectedLayerIndex)
         if (biLayer == null) showBlendIf = false else {
             com.example.ui.components.BlendIfDialog(
-                initial = biLayer.blendIf,
-                onChange = { b -> onUpdateLayerTransient { l -> l.blendIf = b } },
+                initial = com.example.ui.components.BlendingOptions(
+                    biLayer.blendIf, biLayer.fillOpacity, biLayer.blendChannels, biLayer.knockout
+                ),
+                onChange = { o ->
+                    onUpdateLayerTransient { l ->
+                        l.blendIf = o.blendIf; l.fillOpacity = o.fill; l.blendChannels = o.channels; l.knockout = o.knockout
+                    }
+                },
                 onApply = { showBlendIf = false; onCommitHistoryState() },
                 onCancel = { showBlendIf = false; onCancelHistoryState() }
             )

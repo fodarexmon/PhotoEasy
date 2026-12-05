@@ -1880,6 +1880,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             id = java.util.UUID.randomUUID().toString(),
             name = uniqueLayerName(tr(R.string.layer_name_group, proj.layers.count { it.type == LayerType.GROUP } + 1), proj),
             type = LayerType.GROUP,
+            // New groups pass their members' blending through, as in Photoshop.
+            blendMode = BlendModeType.PASS_THROUGH,
             parentId = com.example.engine.LayerTree.parentOf(proj.layers, topmost)
         )
         roots.forEach { it.parentId = group.id; it.isClipped = false }
@@ -2425,6 +2427,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     bottomLayer.type = LayerType.IMAGE
                     bottomLayer.opacity = 1.0f
                     bottomLayer.blendMode = BlendModeType.NORMAL
+                    // Fill, Blend If, channels and knockout are baked into the merged pixels too.
+                    bottomLayer.fillOpacity = 1f
+                    bottomLayer.blendChannels = 7
+                    bottomLayer.knockout = 0
+                    bottomLayer.blendIf = com.example.data.model.BlendIf()
                     bottomLayer.positionX = 0f
                     bottomLayer.positionY = 0f
                     bottomLayer.scaleX = 1f

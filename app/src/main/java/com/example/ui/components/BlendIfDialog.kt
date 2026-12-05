@@ -31,59 +31,113 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.example.R
 import com.example.data.model.BlendIf
+import com.example.data.model.BlendIfRange
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.StudioSurface
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/** Photoshop's Advanced Blending options edited together in [BlendIfDialog]. */
+data class BlendingOptions(
+    val blendIf: BlendIf = BlendIf(),
+    val fill: Float = 1f,
+    /** bit 0 = R, 1 = G, 2 = B. */
+    val channels: Int = 7,
+    val knockout: Int = 0
+)
+
 /**
- * Blend If (Photoshop's Blending Options): channel plus the "This layer" and "Underlying layer"
- * sliders. Changes are shown live ([onChange]); the dialog does not dim the canvas.
+ * Blending Options (Photoshop): Fill, Advanced Blending channels and knockout, plus Blend If with
+ * its own "This layer" / "Underlying layer" ranges for each of Grey, R, G and B (all applied at
+ * once). Changes are shown live ([onChange]); the dialog does not dim the canvas.
  */
 @Composable
 fun BlendIfDialog(
-    initial: BlendIf,
-    onChange: (BlendIf) -> Unit,
+    initial: BlendingOptions,
+    onChange: (BlendingOptions) -> Unit,
     onApply: () -> Unit,
     onCancel: () -> Unit
 ) {
-    var b by remember { mutableStateOf(initial) }
-    fun set(n: BlendIf) { b = n; onChange(n) }
+    var o by remember { mutableStateOf(initial) }
+    fun set(n: BlendingOptions) { o = n; onChange(n) }
+    val b = o.blendIf
+    val r = b.rangeFor(b.channel)
+    fun setRange(n: BlendIfRange) = set(o.copy(blendIf = b.withRange(b.channel, n)))
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         // Keep the canvas visible behind the panel.
         (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Column(
                 Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(8.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(StudioSurface).padding(14.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(StudioSurface)
+                    .verticalScroll(rememberScrollState()).padding(14.dp)
             ) {
-                Text(stringResource(R.string.blend_if_title), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(stringResource(R.string.blending_options_title), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Spacer(Modifier.height(6.dp))
+                // Fill opacity.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.layer_fill), color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.width(64.dp))
+                    Slider(value = o.fill, onValueChange = { set(o.copy(fill = it)) }, modifier = Modifier.weight(1f).testTag("blend_opt_fill"))
+                    Text("${(o.fill * 100).roundToInt()}%", color = IndigoPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.width(40.dp))
+                }
+                // Advanced Blending channels.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(stringResource(R.string.blend_channels), color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.width(64.dp))
+                    listOf("R", "G", "B").forEachIndexed { i, l ->
+                        val on = (o.channels shr i) and 1 == 1
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = on, onCheckedChange = { c ->
+                                set(o.copy(channels = if (c) o.channels or (1 shl i) else o.channels and (1 shl i).inv()))
+                            }, modifier = Modifier.testTag("blend_opt_ch_$i"))
+                            Text(l, color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+                // Knockout.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(R.string.blend_knockout), color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.width(64.dp))
+                    listOf(R.string.knockout_none, R.string.knockout_shallow, R.string.knockout_deep).forEachIndexed { i, label ->
+                        FilterChip(selected = o.knockout == i, onClick = { set(o.copy(knockout = i)) },
+                            label = { Text(stringResource(label), fontSize = 12.sp) }, modifier = Modifier.testTag("blend_opt_knock_$i"))
+                    }
+                }
+                if (o.knockout != 0 && o.fill >= 0.999f) {
+                    Text(stringResource(R.string.knockout_hint), color = Color.Gray, fontSize = 11.sp)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Color.White.copy(alpha = 0.12f))
+                Text(stringResource(R.string.blend_if_title), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(R.string.blend_if_gray, R.string.channel_red, R.string.channel_green, R.string.channel_blue).forEachIndexed { i, label ->
-                        FilterChip(selected = b.channel == i, onClick = { set(b.copy(channel = i)) },
-                            label = { Text(stringResource(label), fontSize = 12.sp) }, modifier = Modifier.testTag("blend_if_channel_$i"))
+                        // A dot marks channels that have their own ranges set.
+                        val used = !b.rangeFor(i).isIdentity()
+                        FilterChip(selected = b.channel == i, onClick = { set(o.copy(blendIf = b.editing(i))) },
+                            label = { Text(stringResource(label) + if (used) " •" else "", fontSize = 12.sp) },
+                            modifier = Modifier.testTag("blend_if_channel_$i"))
                     }
                 }
                 val tint = when (b.channel) { 1 -> Color.Red; 2 -> Color.Green; 3 -> Color(0xFF3D7BFF); else -> Color.White }
                 Spacer(Modifier.height(8.dp))
                 BlendIfSlider(
                     label = stringResource(R.string.blend_if_this_layer), tint = tint,
-                    values = floatArrayOf(b.thisLow0, b.thisLow1, b.thisHigh0, b.thisHigh1),
+                    values = floatArrayOf(r.thisLow0, r.thisLow1, r.thisHigh0, r.thisHigh1),
                     tag = "blend_if_this",
-                    onChange = { v -> set(b.copy(thisLow0 = v[0], thisLow1 = v[1], thisHigh0 = v[2], thisHigh1 = v[3])) }
+                    onChange = { v -> setRange(r.copy(thisLow0 = v[0], thisLow1 = v[1], thisHigh0 = v[2], thisHigh1 = v[3])) }
                 )
                 Spacer(Modifier.height(8.dp))
                 BlendIfSlider(
                     label = stringResource(R.string.blend_if_underlying), tint = tint,
-                    values = floatArrayOf(b.underLow0, b.underLow1, b.underHigh0, b.underHigh1),
+                    values = floatArrayOf(r.underLow0, r.underLow1, r.underHigh0, r.underHigh1),
                     tag = "blend_if_under",
-                    onChange = { v -> set(b.copy(underLow0 = v[0], underLow1 = v[1], underHigh0 = v[2], underHigh1 = v[3])) }
+                    onChange = { v -> setRange(r.copy(underLow0 = v[0], underLow1 = v[1], underHigh0 = v[2], underHigh1 = v[3])) }
                 )
                 Text(stringResource(R.string.blend_if_hint), color = Color.Gray, fontSize = 11.sp)
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { set(BlendIf()) }, modifier = Modifier.testTag("blend_if_reset")) { Text(stringResource(R.string.action_reset)) }
+                    TextButton(onClick = { set(BlendingOptions()) }, modifier = Modifier.testTag("blend_if_reset")) { Text(stringResource(R.string.action_reset)) }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
                     Button(onClick = onApply, colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),

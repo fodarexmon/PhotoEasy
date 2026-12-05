@@ -1190,7 +1190,7 @@
     <string name="layers_unlock">فتح القفل</string>
     <string name="layers_align">محاذاة</string>
     <string name="blend_if_title">المزج الشرطي (Blend If)</string>
-    <string name="blend_if_menu">المزج الشرطي (Blend If)…</string>
+    <string name="blend_if_menu">خيارات المزج (التعبئة، Blend If)…</string>
     <string name="blend_if_badge">Blend If</string>
     <string name="blend_if_gray">رمادي</string>
     <string name="channel_red">أحمر</string>
@@ -1403,4 +1403,22 @@
     <string name="clone_overlay_clipped">داخل الفرشاة فقط</string>
     <string name="clone_overlay_opacity">شفافية العرض</string>
     <string name="clone_overlay_hint">أثناء الرسم يظهر المصدر شفافًا في المكان الذي سيُنسخ إليه، فتطابق الحواف بدقة.</string>
+    <string name="blend_dissolve">تحلل (Dissolve)</string>
+    <string name="blend_darker_color">لون أغمق (Darker Color)</string>
+    <string name="blend_lighter_color">لون أفتح (Lighter Color)</string>
+    <string name="blend_linear_burn">حرق خطي (Linear Burn)</string>
+    <string name="blend_vivid_light">ضوء ساطع (Vivid Light)</string>
+    <string name="blend_pin_light">ضوء نقطي (Pin Light)</string>
+    <string name="blend_hard_mix">مزج حاد (Hard Mix)</string>
+    <string name="blend_subtract">طرح (Subtract)</string>
+    <string name="blend_divide">قسمة (Divide)</string>
+    <string name="blend_pass_through">تمرير (Pass Through)</string>
+    <string name="layer_fill">التعبئة</string>
+    <string name="blending_options_title">خيارات المزج</string>
+    <string name="blend_channels">القنوات</string>
+    <string name="blend_knockout">الثقب</string>
+    <string name="knockout_none">بلا</string>
+    <string name="knockout_shallow">سطحي</string>
+    <string name="knockout_deep">عميق</string>
+    <string name="knockout_hint">اخفض التعبئة لرؤية الثقب: يكشف ما تحت المجموعة (سطحي) أو الطبقة السفلى (عميق).</string>
 </resources>

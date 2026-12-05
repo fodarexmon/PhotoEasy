@@ -473,6 +473,142 @@ class ProToolsTest {
         assertEquals(top.blendIf, loaded)
     }
 
+    // --- Blend modes, Fill, channels, knockout, Pass Through ---------------------------------
+
+    private fun solid(w: Int, h: Int, c: Int) = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(c) }
+
+    @Test
+    fun `photoshop blend mode formulas`() {
+        val m = com.example.engine.BlendMath
+        val o = FloatArray(3)
+        fun one(mode: com.example.data.model.BlendModeType, d: Float, s: Float, fill: Float = 1f): Float {
+            m.blend(mode, floatArrayOf(d, d, d), floatArrayOf(s, s, s), o, fill); return o[0]
+        }
+        val T = com.example.data.model.BlendModeType
+        assertEquals(0.2f, one(T.LINEAR_BURN, 0.5f, 0.7f), 1e-4f)
+        assertEquals(0f, one(T.LINEAR_BURN, 0.2f, 0.3f), 1e-4f)
+        assertEquals(0.3f, one(T.SUBTRACT, 0.5f, 0.2f), 1e-4f)
+        assertEquals(1f, one(T.DIVIDE, 0.6f, 0.3f), 1e-4f)
+        assertEquals(0.5f, one(T.DIVIDE, 0.25f, 0.5f), 1e-4f)
+        assertEquals(0.4f, one(T.PIN_LIGHT, 0.8f, 0.2f), 1e-4f)   // min(0.8, 0.4)
+        assertEquals(0.6f, one(T.PIN_LIGHT, 0.2f, 0.8f), 1e-4f)   // max(0.2, 0.6)
+        assertEquals(1f, one(T.HARD_MIX, 0.6f, 0.5f), 0f)
+        assertEquals(0f, one(T.HARD_MIX, 0.4f, 0.5f), 0f)
+        // Vivid Light: burn below half, dodge above.
+        assertEquals(0f, one(T.VIVID_LIGHT, 0.4f, 0.2f), 1e-4f)    // burn(0.4, 0.4) = 1 - 0.6/0.4 -> 0
+        assertEquals(0.8f, one(T.VIVID_LIGHT, 0.4f, 0.75f), 1e-4f) // dodge(0.4, 0.5) = 0.8
+        // Darker / Lighter Color pick a whole colour by luminosity.
+        m.blend(T.DARKER_COLOR, floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 0f, 1f), o)
+        assertEquals(listOf(0f, 0f, 1f), o.toList())
+        m.blend(T.LIGHTER_COLOR, floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 0f, 1f), o)
+        assertEquals(listOf(1f, 0f, 0f), o.toList())
+        // Every mode is offered on every Android version, groups also get Pass Through.
+        assertTrue(T.getAvailableModes().containsAll(listOf(T.SOFT_LIGHT, T.DISSOLVE, T.HARD_MIX, T.DIVIDE)))
+        assertFalse(T.PASS_THROUGH in T.getAvailableModes())
+        assertEquals(T.PASS_THROUGH, T.getAvailableModes(group = true).first())
+    }
+
+    @Test
+    fun `fill differs from opacity for the special eight and channels limit the blend`() {
+        val m = com.example.engine.BlendMath
+        val T = com.example.data.model.BlendModeType
+        val back = Color.rgb(100, 100, 100)
+        val lay = solid(2, 2, Color.rgb(100, 100, 100))
+        // Normal: Fill works like opacity.
+        val t1 = solid(2, 2, Color.BLACK)
+        m.compose(t1, solid(2, 2, Color.WHITE), T.NORMAL, 1f, fill = 0.5f)
+        assertEquals(128, Color.red(t1.getPixel(0, 0)), 1)
+        // Linear Dodge (Add): Fill 50% fades the layer to black (its neutral), not to transparent.
+        val byFill = solid(2, 2, back); m.compose(byFill, lay, T.ADD, 1f, fill = 0.5f)
+        val byOpacity = solid(2, 2, back); m.compose(byOpacity, lay, T.ADD, 0.5f)
+        assertEquals(150, Color.red(byFill.getPixel(0, 0)), 1)     // 100 + 100*0.5
+        assertEquals(150, Color.red(byOpacity.getPixel(0, 0)), 1)  // same for Add
+        // Color Burn: opacity 50% mixes the burned result back, Fill 50% burns with a lighter layer.
+        val cbFill = solid(2, 2, back); m.compose(cbFill, lay, T.COLOR_BURN, 1f, fill = 0.5f)
+        val cbOpacity = solid(2, 2, back); m.compose(cbOpacity, lay, T.COLOR_BURN, 0.5f)
+        assertNotEquals(Color.red(cbFill.getPixel(0, 0)), Color.red(cbOpacity.getPixel(0, 0)))
+        // Fill 0 in Normal: nothing changes.
+        val none = solid(2, 2, back); m.compose(none, solid(2, 2, Color.RED), T.NORMAL, 1f, fill = 0f)
+        assertEquals(back, none.getPixel(0, 0))
+        // Channels G and B only: red keeps the backdrop.
+        val ch = solid(2, 2, Color.rgb(10, 10, 10)); m.compose(ch, solid(2, 2, Color.WHITE), T.NORMAL, 1f, channels = 0b110)
+        assertEquals(Color.rgb(10, 255, 255), ch.getPixel(0, 0))
+        // Dissolve: pixels are either fully the layer or the backdrop.
+        val dis = solid(20, 20, Color.BLACK); m.compose(dis, solid(20, 20, Color.WHITE), T.DISSOLVE, 0.5f)
+        var white = 0
+        for (y in 0 until 20) for (x in 0 until 20) {
+            val r = Color.red(dis.getPixel(x, y)); assertTrue(r == 0 || r == 255); if (r == 255) white++
+        }
+        assertTrue(white in 120..280)
+    }
+
+    @Test
+    fun `blend if keeps a separate range for each channel`() {
+        val b0 = com.example.data.model.BlendIf()
+        val red = com.example.data.model.BlendIfRange(thisHigh0 = 200f, thisHigh1 = 200f)
+        val grey = com.example.data.model.BlendIfRange(thisLow0 = 30f, thisLow1 = 30f)
+        val b = b0.withRange(1, red).withRange(0, grey)
+        assertEquals(red, b.rangeFor(1))
+        assertEquals(grey, b.rangeFor(0))
+        assertEquals(0, b.channel)
+        // Switching the edited channel keeps both ranges.
+        assertEquals(red, b.editing(2).rangeFor(1))
+        // Red 255 pixel: hidden by the red range; dark pixel: hidden by the grey range; mid grey shows.
+        val px = intArrayOf(Color.RED, Color.rgb(10, 10, 10), Color.rgb(120, 120, 120))
+        com.example.engine.BlendIfEngine.applyPixels(px, null, b)
+        assertEquals(0, Color.alpha(px[0]))
+        assertEquals(0, Color.alpha(px[1]))
+        assertEquals(255, Color.alpha(px[2]))
+    }
+
+    @Test
+    fun `pass through groups blend their members into the image below`() {
+        val w = 4; val h = 4
+        fun img(id: String, c: Int, parent: String? = null, mode: com.example.data.model.BlendModeType = com.example.data.model.BlendModeType.NORMAL) =
+            Layer(id = id, name = id, type = LayerType.IMAGE, bitmap = solid(w, h, c), contentWidth = w.toFloat(), contentHeight = h.toFloat(),
+                parentId = parent, blendMode = mode)
+        fun render(groupMode: com.example.data.model.BlendModeType): Int {
+            val layers = mutableListOf(
+                img("bg", Color.rgb(200, 200, 200)),
+                img("m", Color.rgb(128, 128, 128), parent = "g", mode = com.example.data.model.BlendModeType.MULTIPLY),
+                Layer(id = "g", name = "g", type = LayerType.GROUP, blendMode = groupMode)
+            )
+            return runBlocking { com.example.engine.LayerRenderer.renderCompositeCanvas(context, layers, w, h, includeBackground = false) }.getPixel(1, 1)
+        }
+        // Pass Through: the member multiplies the background (200 * 128 / 255 ~ 100).
+        assertEquals(100, Color.red(render(com.example.data.model.BlendModeType.PASS_THROUGH)), 2)
+        // Normal group: the member is blended inside the group alone, so it shows as it is.
+        assertEquals(128, Color.red(render(com.example.data.model.BlendModeType.NORMAL)), 2)
+    }
+
+    @Test
+    fun `deep knockout with zero fill reveals the bottom layer and options persist`() {
+        val w = 4; val h = 4
+        val bg = Layer(id = "bg", name = "bg", type = LayerType.IMAGE, bitmap = solid(w, h, Color.BLUE), contentWidth = 4f, contentHeight = 4f)
+        val mid = Layer(id = "mid", name = "mid", type = LayerType.IMAGE, bitmap = solid(w, h, Color.GREEN), contentWidth = 4f, contentHeight = 4f)
+        val hole = Layer(id = "hole", name = "hole", type = LayerType.IMAGE, bitmap = solid(w, h, Color.RED), contentWidth = 4f, contentHeight = 4f,
+            fillOpacity = 0f, knockout = com.example.data.model.Knockout.DEEP, blendChannels = 7)
+        val out = runBlocking { com.example.engine.LayerRenderer.renderCompositeCanvas(context, listOf(bg, mid, hole), w, h, includeBackground = false) }
+        assertEquals(Color.BLUE, out.getPixel(1, 1))
+        // No knockout and Fill 0: the green layer stays.
+        hole.knockout = 0
+        val out2 = runBlocking { com.example.engine.LayerRenderer.renderCompositeCanvas(context, listOf(bg, mid, hole), w, h, includeBackground = false) }
+        assertEquals(Color.GREEN, out2.getPixel(1, 1))
+        // Saved with the project.
+        hole.knockout = com.example.data.model.Knockout.SHALLOW
+        hole.blendChannels = 0b101
+        hole.blendIf = com.example.data.model.BlendIf().withRange(3, com.example.data.model.BlendIfRange(underLow0 = 40f, underLow1 = 90f))
+        val repo = ProjectRepository(context)
+        val proj = Project(id = "blendopts_proj", name = "BO", width = w, height = h)
+        proj.layers.addAll(listOf(bg, mid, hole))
+        runBlocking { assertTrue(repo.saveProject(proj)) }
+        val l = runBlocking { repo.getProjectById("blendopts_proj") }!!.layers.first { it.id == "hole" }
+        assertEquals(0f, l.fillOpacity, 0.001f)
+        assertEquals(0b101, l.blendChannels)
+        assertEquals(com.example.data.model.Knockout.SHALLOW, l.knockout)
+        assertEquals(hole.blendIf, l.blendIf)
+    }
+
     // --- Text effects -----------------------------------------------------------------------
 
     @Test

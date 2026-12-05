@@ -1186,7 +1186,7 @@
     <string name="layers_unlock">Unlock</string>
     <string name="layers_align">Align</string>
     <string name="blend_if_title">Blend If</string>
-    <string name="blend_if_menu">Blend If…</string>
+    <string name="blend_if_menu">Blending Options (Fill, Blend If)…</string>
     <string name="blend_if_badge">Blend If</string>
     <string name="blend_if_gray">Gray</string>
     <string name="channel_red">Red</string>
@@ -1399,4 +1399,22 @@
     <string name="clone_overlay_clipped">Inside the brush only</string>
     <string name="clone_overlay_opacity">Overlay opacity</string>
     <string name="clone_overlay_hint">While you paint, the source shows see-through where it will be copied, so edges line up.</string>
+    <string name="blend_dissolve">Dissolve</string>
+    <string name="blend_darker_color">Darker Color</string>
+    <string name="blend_lighter_color">Lighter Color</string>
+    <string name="blend_linear_burn">Linear Burn</string>
+    <string name="blend_vivid_light">Vivid Light</string>
+    <string name="blend_pin_light">Pin Light</string>
+    <string name="blend_hard_mix">Hard Mix</string>
+    <string name="blend_subtract">Subtract</string>
+    <string name="blend_divide">Divide</string>
+    <string name="blend_pass_through">Pass Through</string>
+    <string name="layer_fill">Fill</string>
+    <string name="blending_options_title">Blending Options</string>
+    <string name="blend_channels">Channels</string>
+    <string name="blend_knockout">Knockout</string>
+    <string name="knockout_none">None</string>
+    <string name="knockout_shallow">Shallow</string>
+    <string name="knockout_deep">Deep</string>
+    <string name="knockout_hint">Lower Fill to see the knockout: it reveals what is under the group (Shallow) or the bottom layer (Deep).</string>
 </resources>
