@@ -296,6 +296,43 @@ data class BlendIfRange(
     fun isIdentity(): Boolean = thisIsDefault && underIsDefault
 }
 
+/**
+ * Layer Style (Photoshop's fx): Drop Shadow, Outer Glow, Inner Glow and Stroke, drawn from the
+ * layer's shape (its pixels' transparency, after its mask). Sizes and distances are in
+ * document pixels; spread / choke are 0..1; angles in degrees (the light's direction).
+ */
+data class LayerStyle(
+    val shadowOn: Boolean = false,
+    val shadowColor: Int = 0xFF000000.toInt(),
+    val shadowOpacity: Float = 0.75f,
+    val shadowAngle: Float = 120f,
+    val shadowDistance: Float = 12f,
+    val shadowSpread: Float = 0f,
+    val shadowSize: Float = 16f,
+    val glowOn: Boolean = false,
+    val glowColor: Int = 0xFFFFFFBE.toInt(),
+    val glowOpacity: Float = 0.75f,
+    val glowSpread: Float = 0f,
+    val glowSize: Float = 20f,
+    val innerGlowOn: Boolean = false,
+    val innerGlowColor: Int = 0xFFFFFFBE.toInt(),
+    val innerGlowOpacity: Float = 0.75f,
+    val innerGlowChoke: Float = 0f,
+    val innerGlowSize: Float = 16f,
+    /** Glow from the centre instead of the edges. */
+    val innerGlowCenter: Boolean = false,
+    val strokeOn: Boolean = false,
+    val strokeColor: Int = 0xFF000000.toInt(),
+    val strokeOpacity: Float = 1f,
+    val strokeSize: Float = 4f,
+    /** [StrokePosition]. */
+    val strokePosition: Int = 0
+) {
+    fun isEmpty(): Boolean = !shadowOn && !glowOn && !innerGlowOn && !strokeOn
+}
+
+object StrokePosition { const val OUTSIDE = 0; const val INSIDE = 1; const val CENTER = 2 }
+
 /** Knockout (Advanced Blending): what the layer punches through to. */
 object Knockout { const val NONE = 0; const val SHALLOW = 1; const val DEEP = 2 }
 
@@ -653,6 +690,8 @@ data class Layer(
     var blendChannels: Int = 7,
     /** [Knockout] mode. */
     var knockout: Int = 0,
+    /** Layer Style effects (shadow, glows, stroke). */
+    var style: LayerStyle = LayerStyle(),
     /**
      * Smart Object: pixel effects become [smartFilters] (editable, drawn on every render)
      * instead of changing the pixels, and pixel tools ask to rasterize first.

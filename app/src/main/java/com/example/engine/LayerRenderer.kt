@@ -319,7 +319,7 @@ object LayerRenderer {
                 // A hidden base hides its clipped layers too (as in Photoshop).
                 if (!layer.isVisible || layer.opacity <= 0.01f) continue
 
-                if (layer.type == LayerType.GROUP && layer.blendMode == BlendModeType.PASS_THROUGH && clipped.isEmpty() &&
+                if (layer.type == LayerType.GROUP && layer.blendMode == BlendModeType.PASS_THROUGH && clipped.isEmpty() && layer.style.isEmpty() &&
                     layer.adjustments.isIdentity() && layer.filter == com.example.data.model.FilterType.NONE && layer.lutId == null
                 ) {
                     // Pass Through: the members blend straight into the image under the group.
@@ -363,7 +363,7 @@ object LayerRenderer {
                             drawClippedLayer(context, groupBmp, c, targetW, targetH, scaleRatio, docW, docH, currentJob,
                                 if (c.id == selectedLayerId) activeSelectionMask else null)
                         }
-                        drawLayerBlended(canvas, composite, groupBmp, layer, paint, knockFor(layer))
+                        drawStyled(canvas, composite, groupBmp, layer, paint, scaleRatio, knockFor(layer))
                     } finally {
                         if (!sub.isRecycled) sub.recycle()
                         if (!groupBmp.isRecycled) groupBmp.recycle()
@@ -409,7 +409,7 @@ object LayerRenderer {
                             if (c.id == selectedLayerId) activeSelectionMask else null)
                     }
                     coroutineContext.ensureActive()
-                    drawLayerBlended(canvas, composite, layerBitmap, layer, paint, knockFor(layer))
+                    drawStyled(canvas, composite, layerBitmap, layer, paint, scaleRatio, knockFor(layer))
                 } finally {
                     if (pooled) releaseScratch(layerBitmap)
                     else if (!layerBitmap.isRecycled) layerBitmap.recycle()
@@ -1164,6 +1164,26 @@ object LayerRenderer {
             }
         } finally {
             if (layerBitmap !== layerBitmapIn && !layerBitmap.isRecycled) layerBitmap.recycle()
+        }
+    }
+
+    /**
+     * Draws [layer]'s bitmap with its Layer Style: Drop Shadow and Outer Glow under it, Inner
+     * Glow and Stroke into it (Fill fades only the layer's own pixels), then the layer with all
+     * its blending options.
+     */
+    private fun drawStyled(canvas: Canvas, target: Bitmap, bmpIn: Bitmap, layer: Layer, paint: Paint, scale: Float, knockBase: Bitmap?) {
+        val st = layer.style
+        if (st.isEmpty()) { drawLayerBlended(canvas, target, bmpIn, layer, paint, knockBase); return }
+        for ((fx, mode) in LayerStyles.behind(bmpIn, st, scale)) {
+            try { drawBlended(canvas, target, fx, mode, layer.opacity, paint) } finally { fx.recycle() }
+        }
+        val bmp = if (bmpIn.isMutable) bmpIn else bmpIn.copy(Bitmap.Config.ARGB_8888, true)
+        try {
+            LayerStyles.applyOnLayer(bmp, st, scale, layer.fillOpacity)
+            drawBlended(canvas, target, bmp, layer.blendMode, layer.opacity, paint, layer.blendIf, 1f, layer.blendChannels, knockBase)
+        } finally {
+            if (bmp !== bmpIn) bmp.recycle()
         }
     }
 

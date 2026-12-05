@@ -101,6 +101,7 @@ class LayerPanelActions(
     val onAlign: (Int) -> Unit = {},
     /** Opens Blend If for the selected layer. */
     val onBlendIf: () -> Unit = {},
+    val onLayerStyle: () -> Unit = {},
     /** Inverts the selected image layer's colours (Ctrl+I). */
     val onInvertColors: () -> Unit = {},
     /** Opens the settings of the adjustment layer at this index. */
@@ -555,6 +556,12 @@ fun LayersPanel(
                             modifier = Modifier.testTag("menu_invert_colors")
                         )
                         DropdownMenuItem(
+                            text = { Text(stringResource(R.string.layer_style_menu)) },
+                            leadingIcon = { Icon(Icons.Default.AutoAwesome, null) },
+                            onClick = { showActionsMenu = false; actions.onLayerStyle() },
+                            modifier = Modifier.testTag("menu_layer_style")
+                        )
+                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.blend_if_menu)) },
                             leadingIcon = { Icon(Icons.Default.Gradient, null) },
                             onClick = { showActionsMenu = false; actions.onBlendIf() },
@@ -880,6 +887,7 @@ fun LayersPanel(
                                     if (layer.blendMode != BlendModeType.NORMAL && layer.blendMode != BlendModeType.PASS_THROUGH) append(" · ").append(stringResource(layer.blendMode.resId))
                                     if (layer.opacity < 0.995f) append(" · ").append((layer.opacity * 100).roundToInt()).append('%')
                                     if (!layer.blendIf.isIdentity()) append(" · ").append(stringResource(R.string.blend_if_badge))
+                                    if (!layer.style.isEmpty()) append(" · fx")
                                 }
                             },
                             color = when {

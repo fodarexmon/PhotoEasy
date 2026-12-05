@@ -382,6 +382,7 @@ fun EditorScreen(
     val maskBrushOpacity = uiState.maskBrushOpacity
     // Blend If dialog for the selected layer.
     var showBlendIf by remember { mutableStateOf(false) }
+    var showLayerStyle by remember { mutableStateOf(false) }
     // Smart filter being edited: (layer id, filter id).
     var editingSmartFilter by remember { mutableStateOf<Pair<String, String>?>(null) }
     val layerActions = com.example.ui.components.LayerPanelActions(
@@ -413,6 +414,7 @@ fun EditorScreen(
         onFlatten = { viewModel.flattenImage() },
         onAlign = { viewModel.alignLayers(com.example.ui.viewmodel.EditorViewModel.LayerAlign.values()[it]) },
         onBlendIf = { showBlendIf = true },
+        onLayerStyle = { showLayerStyle = true },
         onInvertColors = { if (viewModel.requireRasterized { viewModel.invertLayerColors() }) viewModel.invertLayerColors() },
         onEditAdjustment = { idx -> viewModel.selectLayer(idx); onToolSelect(ActiveTool.ADJUST) },
         onConvertToSmartObject = { viewModel.convertToSmartObject() },
@@ -1829,6 +1831,18 @@ fun EditorScreen(
                 onChange = { nf -> viewModel.setSmartFilter(layerId, filterId, transient = true) { nf } },
                 onDone = { editingSmartFilter = null; onCommitHistoryState() },
                 onCancel = { editingSmartFilter = null; onCancelHistoryState() }
+            )
+        }
+    }
+
+    if (showLayerStyle) {
+        val fxLayer = project.layers.getOrNull(selectedLayerIndex)
+        if (fxLayer == null || fxLayer.type == com.example.data.model.LayerType.ADJUSTMENT) showLayerStyle = false else {
+            com.example.ui.components.LayerStyleDialog(
+                initial = fxLayer.style,
+                onChange = { st -> onUpdateLayerTransient { l -> l.style = st } },
+                onApply = { showLayerStyle = false; onCommitHistoryState() },
+                onCancel = { showLayerStyle = false; onCancelHistoryState() }
             )
         }
     }

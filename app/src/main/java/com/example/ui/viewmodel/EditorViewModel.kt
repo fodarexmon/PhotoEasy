@@ -2432,6 +2432,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     bottomLayer.blendChannels = 7
                     bottomLayer.knockout = 0
                     bottomLayer.blendIf = com.example.data.model.BlendIf()
+                    bottomLayer.style = com.example.data.model.LayerStyle()
                     bottomLayer.positionX = 0f
                     bottomLayer.positionY = 0f
                     bottomLayer.scaleX = 1f
@@ -5915,6 +5916,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     isVisible = true, isLocked = false, isEditingMask = false,
                     isSmartObject = false, smartFilters = emptyList(), smartFilterMask = null,
                     textConfig = layer.textConfig.copy(), distort = layer.distort?.copyOf(),
+                    // The effect sits on the layer: its style (shadow, stroke…) stays on the layer below.
+                    style = com.example.data.model.LayerStyle(),
                     // Part of the "after": Before/After hides it and shows the image below.
                     isEffectResult = true
                 )
@@ -6004,6 +6007,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     isVisible = true, isLocked = false, isEditingMask = false,
                     isSmartObject = false, smartFilters = emptyList(), smartFilterMask = null,
                     textConfig = layer.textConfig.copy(), distort = layer.distort?.copyOf(),
+                    // The effect sits on the layer: its style (shadow, stroke…) stays on the layer below.
+                    style = com.example.data.model.LayerStyle(),
                     isEffectResult = true
                 )
                 n.maskAnchor = layer.maskAnchor

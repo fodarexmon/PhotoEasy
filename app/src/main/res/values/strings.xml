@@ -1417,4 +1417,25 @@
     <string name="knockout_shallow">Shallow</string>
     <string name="knockout_deep">Deep</string>
     <string name="knockout_hint">Lower Fill to see the knockout: it reveals what is under the group (Shallow) or the bottom layer (Deep).</string>
+    <string name="layer_style_menu">Layer Style (shadow, glow, stroke)…</string>
+    <string name="layer_style_title">Layer Style</string>
+    <string name="fx_drop_shadow">Drop Shadow</string>
+    <string name="fx_outer_glow">Outer Glow</string>
+    <string name="fx_inner_glow">Inner Glow</string>
+    <string name="fx_stroke">Stroke</string>
+    <string name="fx_color">Color</string>
+    <string name="fx_opacity">Opacity</string>
+    <string name="fx_angle">Angle</string>
+    <string name="fx_distance">Distance</string>
+    <string name="fx_spread">Spread</string>
+    <string name="fx_choke">Choke</string>
+    <string name="fx_size">Size</string>
+    <string name="fx_source">Source</string>
+    <string name="fx_source_edge">Edge</string>
+    <string name="fx_source_center">Center</string>
+    <string name="fx_position">Position</string>
+    <string name="fx_pos_outside">Outside</string>
+    <string name="fx_pos_inside">Inside</string>
+    <string name="fx_pos_center">Center</string>
+    <string name="fx_clear">Clear all</string>
 </resources>

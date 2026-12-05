@@ -1421,4 +1421,25 @@
     <string name="knockout_shallow">سطحي</string>
     <string name="knockout_deep">عميق</string>
     <string name="knockout_hint">اخفض التعبئة لرؤية الثقب: يكشف ما تحت المجموعة (سطحي) أو الطبقة السفلى (عميق).</string>
+    <string name="layer_style_menu">نمط الطبقة (ظل، توهج، حد)…</string>
+    <string name="layer_style_title">نمط الطبقة</string>
+    <string name="fx_drop_shadow">ظل ساقط (Drop Shadow)</string>
+    <string name="fx_outer_glow">توهج خارجي (Outer Glow)</string>
+    <string name="fx_inner_glow">توهج داخلي (Inner Glow)</string>
+    <string name="fx_stroke">حد (Stroke)</string>
+    <string name="fx_color">اللون</string>
+    <string name="fx_opacity">الشفافية</string>
+    <string name="fx_angle">الزاوية</string>
+    <string name="fx_distance">المسافة</string>
+    <string name="fx_spread">الانتشار</string>
+    <string name="fx_choke">الاختناق</string>
+    <string name="fx_size">الحجم</string>
+    <string name="fx_source">المصدر</string>
+    <string name="fx_source_edge">الحافة</string>
+    <string name="fx_source_center">المركز</string>
+    <string name="fx_position">الموضع</string>
+    <string name="fx_pos_outside">خارج</string>
+    <string name="fx_pos_inside">داخل</string>
+    <string name="fx_pos_center">منتصف</string>
+    <string name="fx_clear">مسح الكل</string>
 </resources>

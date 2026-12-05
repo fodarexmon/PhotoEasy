@@ -624,6 +624,60 @@ class ProToolsTest {
         assertEquals(hole.blendIf, l.blendIf)
     }
 
+    // --- Layer Style (fx) ------------------------------------------------------------------
+
+    @Test
+    fun `layer style draws stroke, drop shadow and inner glow on any layer and is saved`() {
+        val w = 40; val h = 40
+        fun square(): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            for (y in 10 until 30) for (x in 10 until 30) setPixel(x, y, Color.RED)
+        }
+        val bg = Layer(id = "bg", name = "bg", type = LayerType.IMAGE, bitmap = solid(w, h, Color.WHITE), contentWidth = 40f, contentHeight = 40f)
+        val sq = Layer(id = "sq", name = "sq", type = LayerType.IMAGE, bitmap = square(), contentWidth = 40f, contentHeight = 40f)
+        fun render() = runBlocking { com.example.engine.LayerRenderer.renderCompositeCanvas(context, listOf(bg, sq), w, h, includeBackground = false) }
+        // Outside stroke.
+        sq.style = com.example.data.model.LayerStyle(strokeOn = true, strokeSize = 3f, strokeColor = Color.BLACK)
+        var out = render()
+        assertEquals(Color.BLACK, out.getPixel(8, 20))
+        assertEquals(Color.RED, out.getPixel(20, 20))
+        assertEquals(Color.WHITE, out.getPixel(4, 20))
+        // Fill 0: the layer is hollow, the stroke stays.
+        sq.fillOpacity = 0f
+        out = render()
+        assertEquals(Color.WHITE, out.getPixel(20, 20))
+        assertEquals(Color.BLACK, out.getPixel(8, 20))
+        sq.fillOpacity = 1f
+        // Drop shadow, light from above: the shadow falls below the square only.
+        sq.style = com.example.data.model.LayerStyle(shadowOn = true, shadowAngle = 90f, shadowDistance = 5f, shadowSize = 0f, shadowOpacity = 1f)
+        out = render()
+        assertEquals(Color.BLACK, out.getPixel(20, 33))
+        assertEquals(Color.WHITE, out.getPixel(20, 7))
+        assertEquals(Color.RED, out.getPixel(20, 20))
+        // Inner glow (edge): the edges get lighter than the middle.
+        sq.style = com.example.data.model.LayerStyle(innerGlowOn = true, innerGlowColor = Color.WHITE, innerGlowSize = 6f, innerGlowOpacity = 1f)
+        out = render()
+        assertTrue(Color.green(out.getPixel(10, 20)) > Color.green(out.getPixel(20, 20)) + 30)
+        // Saved with the project.
+        sq.style = com.example.data.model.LayerStyle(shadowOn = true, shadowAngle = 45f, strokeOn = true, strokeSize = 7f,
+            strokePosition = com.example.data.model.StrokePosition.CENTER, glowOn = true, glowColor = Color.CYAN, innerGlowCenter = true)
+        val repo = ProjectRepository(context)
+        val proj = Project(id = "fx_proj", name = "FX", width = w, height = h)
+        proj.layers.addAll(listOf(bg, sq))
+        runBlocking { assertTrue(repo.saveProject(proj)) }
+        assertEquals(sq.style, runBlocking { repo.getProjectById("fx_proj") }!!.layers.first { it.id == "sq" }.style)
+    }
+
+    @Test
+    fun `distance transform is exact`() {
+        val w = 30; val h = 20
+        val t = BooleanArray(w * h); t[5 * w + 7] = true; t[15 * w + 25] = true
+        val d = com.example.engine.LayerStyles.distance(t, w, h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val e = minOf(kotlin.math.hypot((x - 7).toDouble(), (y - 5).toDouble()), kotlin.math.hypot((x - 25).toDouble(), (y - 15).toDouble()))
+            assertEquals(e.toFloat(), d[y * w + x], 1e-3f)
+        }
+    }
+
     // --- Text effects -----------------------------------------------------------------------
 
     @Test
