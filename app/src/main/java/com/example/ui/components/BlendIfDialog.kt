@@ -65,8 +65,8 @@ fun BlendIfDialog(
     val b = o.blendIf
     val r = b.rangeFor(b.channel)
     fun setRange(n: BlendIfRange) = set(o.copy(blendIf = b.withRange(b.channel, n)))
-    // The app window's bar sizes (Compose in a Dialog gets none: see rememberHostBarsPadding).
-    val bars = rememberHostBarsPadding()
+    // Where the app may draw (outside the system bars): see rememberHostSafeArea.
+    val safe = rememberHostSafeArea()
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // Keep the canvas visible behind the panel.
         fullScreenUndimmed(LocalView.current)
@@ -74,7 +74,7 @@ fun BlendIfDialog(
         // visible. The options scroll, the buttons always stay at the bottom of the panel.
         // The window is edge to edge: keep clear of the status and navigation bars, and use at
         // most 60% of what is left so the canvas stays visible.
-        BoxWithConstraints(Modifier.fillMaxSize().padding(bars), contentAlignment = Alignment.BottomCenter) {
+        SafePanelBox(safe) {
             Column(
                 Modifier.fillMaxWidth().widthIn(max = 560.dp).heightIn(max = maxHeight * 0.6f).padding(8.dp)
                     .clip(RoundedCornerShape(16.dp)).background(StudioSurface).padding(14.dp)
