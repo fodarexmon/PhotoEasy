@@ -142,8 +142,8 @@ object SmartAuto {
     }
 
     /** Mean colour and luma of skin-like pixels in the middle of each face (normalised boxes). */
-    private fun skin(px: IntArray, w: Int, h: Int, faces: List<RectF>): Pair<FloatArray, Int>? {
-        var r = 0.0; var g = 0.0; var b = 0.0; var n = 0
+    private fun skin(px: IntArray, w: Int, h: Int, faces: List<RectF>): Pair<FloatArray?, Int>? {
+        var r = 0.0; var g = 0.0; var b = 0.0; var n = 0; var total = 0
         val lumas = ArrayList<Int>()
         for (f in faces) {
             // The central part of the face box: cheeks, nose, forehead.
@@ -152,6 +152,7 @@ object SmartAuto {
             val y0 = ((f.top + f.height() * 0.3f) * h).toInt().coerceIn(0, h - 1)
             val y1 = ((f.bottom - f.height() * 0.2f) * h).toInt().coerceIn(0, h - 1)
             for (y in y0..y1) for (x in x0..x1) {
+                total++
                 val p = px[y * w + x]
                 if ((p ushr 24) < 128) continue
                 val pr = (p shr 16) and 255; val pg = (p shr 8) and 255; val pb = p and 255
@@ -161,9 +162,14 @@ object SmartAuto {
                 r += pr; g += pg; b += pb; n++; lumas.add(l)
             }
         }
-        if (n < 20) return null
+        // Too little of the box looks like a face (paint, a negative): no face metering either.
+        if (n < 20 || n < total * 0.2f) return null
         lumas.sort()
-        return floatArrayOf((r / n).toFloat(), (g / n).toFloat(), (b / n).toFloat()) to lumas[lumas.size / 2]
+        // Its colour only counts as skin when most of the face looks like skin: painted, inverted
+        // or strongly lit faces (blue make-up, a negative) would otherwise "correct" the picture.
+        val color = if (n >= total * 0.35f && r / n > b / n + 8)
+            floatArrayOf((r / n).toFloat(), (g / n).toFloat(), (b / n).toFloat()) else null
+        return color to lumas[lumas.size / 2]
     }
 
     /**
