@@ -1456,4 +1456,14 @@
     <string name="select_grow_colour">تمدد بالألوان</string>
     <string name="select_similar">مشابه</string>
     <string name="status_no_selection_for_similar">حدّد جزءًا أولًا: «مشابه» و«تمدد بالألوان» يوسّعان التحديد بألوانه</string>
+    <string name="sharpen_remove_gaussian">ضبابية غاوسية</string>
+    <string name="sharpen_remove_lens">ضبابية العدسة</string>
+    <string name="sharpen_remove_motion">اهتزاز الحركة</string>
+    <string name="sharpen_reduce_noise">تقليل النويز</string>
+    <string name="sharpen_no_halos">بلا هالات (أدق)</string>
+    <string name="sharpen_shadows_highlights">الظلال / الإضاءات</string>
+    <string name="sharpen_shadows_fade">الظلال: تخفيف</string>
+    <string name="sharpen_shadows_width">الظلال: مدى الدرجات</string>
+    <string name="sharpen_highlights_fade">الإضاءات: تخفيف</string>
+    <string name="sharpen_highlights_width">الإضاءات: مدى الدرجات</string>
 </resources>

@@ -729,6 +729,59 @@ class ProToolsTest {
         assertEquals(pts.size, com.example.engine.QuickSelectEngine.spaced(pts, 0.5f).size)
     }
 
+    // --- Smart Sharpen -----------------------------------------------------------------------
+
+    private fun bars(w: Int, h: Int): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+        for (y in 0 until h) for (x in 0 until w) setPixel(x, y, if ((x / 6) % 2 == 0) Color.rgb(60, 60, 60) else Color.rgb(190, 190, 190))
+    }
+
+    private fun boxBlurH(b: Bitmap, len: Int): Bitmap {
+        val out = b.copy(Bitmap.Config.ARGB_8888, true)
+        for (y in 0 until b.height) for (x in 0 until b.width) {
+            var s = 0
+            for (k in -(len / 2)..(len / 2)) s += Color.red(b.getPixel((x + k).coerceIn(0, b.width - 1), y))
+            val v = s / len
+            out.setPixel(x, y, Color.rgb(v, v, v))
+        }
+        return out
+    }
+
+    private fun err(a: Bitmap, b: Bitmap): Double {
+        var e = 0.0
+        for (y in 4 until a.height - 4) for (x in 8 until a.width - 8) e += kotlin.math.abs(Color.red(a.getPixel(x, y)) - Color.red(b.getPixel(x, y)))
+        return e
+    }
+
+    @Test
+    fun `smart sharpen motion deconvolution brings back detail`() {
+        val sharp = bars(72, 16)
+        val blurred = boxBlurH(sharp, 5)
+        val p = com.example.engine.ProEffectParams(100f, 2.5f, 0f, mode = 2, angle = 0f)
+        val fixed = com.example.engine.ProEffects.apply(blurred, com.example.data.model.ProFilterType.SHARPEN, p)
+        assertTrue("error ${err(fixed, sharp)} vs ${err(blurred, sharp)}", err(fixed, sharp) < err(blurred, sharp) * 0.9)
+    }
+
+    @Test
+    fun `smart sharpen lens deconvolution brings back detail`() {
+        val sharp = bars(72, 72)
+        val blurred = com.example.engine.ProEffects.gaussian(sharp, 1.2f)
+        val p = com.example.engine.ProEffectParams(100f, 2f, 0f, mode = 1)
+        val fixed = com.example.engine.ProEffects.apply(blurred, com.example.data.model.ProFilterType.SHARPEN, p)
+        assertTrue("error ${err(fixed, sharp)} vs ${err(blurred, sharp)}", err(fixed, sharp) < err(blurred, sharp))
+    }
+
+    @Test
+    fun `smart sharpen without halos does not overshoot an edge`() {
+        val edge = Bitmap.createBitmap(40, 8, Bitmap.Config.ARGB_8888).apply {
+            for (y in 0 until 8) for (x in 0 until 40) setPixel(x, y, if (x < 20) Color.rgb(80, 80, 80) else Color.rgb(160, 160, 160))
+        }
+        fun maxRed(b: Bitmap): Int { var m = 0; for (x in 0 until 40) m = maxOf(m, Color.red(b.getPixel(x, 4))); return m }
+        val usm = com.example.engine.ProEffects.apply(edge, com.example.data.model.ProFilterType.SHARPEN, com.example.engine.ProEffectParams(400f, 3f, 0f))
+        val clean = com.example.engine.ProEffects.apply(edge, com.example.data.model.ProFilterType.SHARPEN, com.example.engine.ProEffectParams(400f, 3f, 0f, halo = true))
+        assertTrue("plain USM has a halo: ${maxRed(usm)}", maxRed(usm) > 200)
+        assertTrue("limited: ${maxRed(clean)}", maxRed(clean) <= 172)
+    }
+
     // --- Layer Style (fx) ------------------------------------------------------------------
 
     @Test

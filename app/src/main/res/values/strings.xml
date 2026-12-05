@@ -1452,4 +1452,14 @@
     <string name="select_grow_colour">Grow (colour)</string>
     <string name="select_similar">Similar</string>
     <string name="status_no_selection_for_similar">Make a selection first: Similar and Grow extend it by its colours</string>
+    <string name="sharpen_remove_gaussian">Gaussian Blur</string>
+    <string name="sharpen_remove_lens">Lens Blur</string>
+    <string name="sharpen_remove_motion">Motion Blur</string>
+    <string name="sharpen_reduce_noise">Reduce Noise</string>
+    <string name="sharpen_no_halos">No halos (more accurate)</string>
+    <string name="sharpen_shadows_highlights">Shadows / Highlights</string>
+    <string name="sharpen_shadows_fade">Shadows: fade</string>
+    <string name="sharpen_shadows_width">Shadows: tonal width</string>
+    <string name="sharpen_highlights_fade">Highlights: fade</string>
+    <string name="sharpen_highlights_width">Highlights: tonal width</string>
 </resources>

@@ -353,6 +353,8 @@ class ProjectRepository(private val context: Context) {
                                         put("p1", p.p1.toDouble()); put("p2", p.p2.toDouble()); put("p3", p.p3.toDouble())
                                         put("cx", p.centerX.toDouble()); put("cy", p.centerY.toDouble()); put("mode", p.mode)
                                         put("angle", p.angle.toDouble()); put("fade", p.fade.toDouble())
+                                        put("p4", p.p4.toDouble()); put("p5", p.p5.toDouble()); put("p6", p.p6.toDouble())
+                                        put("p7", p.p7.toDouble()); put("p8", p.p8.toDouble()); put("halo", p.halo)
                                     })
                                 }
                             })
@@ -1085,7 +1087,9 @@ class ProjectRepository(private val context: Context) {
                                 params = com.example.engine.ProEffectParams(
                                     p1 = f.optDouble("p1", 0.0).toFloat(), p2 = f.optDouble("p2", 0.0).toFloat(), p3 = f.optDouble("p3", 0.0).toFloat(),
                                     centerX = f.optDouble("cx", 0.5).toFloat(), centerY = f.optDouble("cy", 0.5).toFloat(), mode = f.optInt("mode", 0),
-                                    angle = f.optDouble("angle", 0.0).toFloat(), fade = f.optDouble("fade", 100.0).toFloat()
+                                    angle = f.optDouble("angle", 0.0).toFloat(), fade = f.optDouble("fade", 100.0).toFloat(),
+                                    p4 = f.optDouble("p4", 0.0).toFloat(), p5 = f.optDouble("p5", 0.0).toFloat(), p6 = f.optDouble("p6", 50.0).toFloat(),
+                                    p7 = f.optDouble("p7", 0.0).toFloat(), p8 = f.optDouble("p8", 50.0).toFloat(), halo = f.optBoolean("halo", false)
                                 ),
                                 enabled = f.optBoolean("enabled", true),
                                 opacity = f.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
