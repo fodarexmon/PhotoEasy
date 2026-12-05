@@ -142,8 +142,8 @@ object SmartAuto {
     }
 
     /** Mean colour and luma of skin-like pixels in the middle of each face (normalised boxes). */
-    private fun skin(px: IntArray, w: Int, h: Int, faces: List<RectF>): Pair<FloatArray, Int>? {
-        var r = 0.0; var g = 0.0; var b = 0.0; var n = 0
+    private fun skin(px: IntArray, w: Int, h: Int, faces: List<RectF>): Pair<FloatArray?, Int>? {
+        var r = 0.0; var g = 0.0; var b = 0.0; var n = 0; var total = 0
         val lumas = ArrayList<Int>()
         for (f in faces) {
             // The central part of the face box: cheeks, nose, forehead.
@@ -152,6 +152,7 @@ object SmartAuto {
             val y0 = ((f.top + f.height() * 0.3f) * h).toInt().coerceIn(0, h - 1)
             val y1 = ((f.bottom - f.height() * 0.2f) * h).toInt().coerceIn(0, h - 1)
             for (y in y0..y1) for (x in x0..x1) {
+                total++
                 val p = px[y * w + x]
                 if ((p ushr 24) < 128) continue
                 val pr = (p shr 16) and 255; val pg = (p shr 8) and 255; val pb = p and 255
@@ -161,9 +162,14 @@ object SmartAuto {
                 r += pr; g += pg; b += pb; n++; lumas.add(l)
             }
         }
-        if (n < 20) return null
+        // Too little of the box looks like a face (paint, a negative): no face metering either.
+        if (n < 20 || n < total * 0.2f) return null
         lumas.sort()
-        return floatArrayOf((r / n).toFloat(), (g / n).toFloat(), (b / n).toFloat()) to lumas[lumas.size / 2]
+        // Its colour only counts as skin when most of the face looks like skin: painted, inverted
+        // or strongly lit faces (blue make-up, a negative) would otherwise "correct" the picture.
+        val color = if (n >= total * 0.35f && r / n > b / n + 8)
+            floatArrayOf((r / n).toFloat(), (g / n).toFloat(), (b / n).toFloat()) else null
+        return color to lumas[lumas.size / 2]
     }
 
     /**
@@ -198,7 +204,7 @@ object SmartAuto {
         st.median < 45 && st.darkFrac > 0.45f && st.p995 > 180 -> Scene.NIGHT
         st.median < 70 && st.darkFrac > 0.35f && st.p995 > 170 -> Scene.LOW_KEY
         st.median > 165 && st.meanChroma < 0.16f && st.p005 > 40 -> Scene.HIGH_KEY
-        st.warmFrac > 0.25f && st.meanChroma > 0.22f -> Scene.SUNSET
+        faceLuma == null && st.warmFrac > 0.25f && st.meanChroma > 0.22f -> Scene.SUNSET
         faceLuma == null && st.darkFrac > 0.25f && st.brightFrac > 0.2f -> Scene.BACKLIT
         else -> Scene.NORMAL
     }
@@ -219,7 +225,7 @@ object SmartAuto {
         st.brightest?.let { b -> if (st.p99 > 150) { val (t, ti) = wbFor(b[0], b[1], b[2]); est.add(Triple(t, ti, 0.5f)) } }
         st.edges?.let { e -> val (t, ti) = wbFor(e[0], e[1], e[2]); est.add(Triple(t, ti, 0.25f)) }
         // Typical skin: blue about 0.72 of red, (red + blue) / 2 about 1.05 x green.
-        skinColor?.let { s -> val (t, ti) = wbFor(s[0], s[1], s[2], 0.72f, 1.05f); est.add(Triple(t, ti, 1.5f)) }
+        skinColor?.let { s -> val (t, ti) = wbFor(s[0], s[1], s[2], 0.72f, 1.05f); est.add(Triple(t, ti, 3f)) }
         val wsum = est.sumOf { it.third.toDouble() }.toFloat()
         if (wsum < 0.3f) return 0f to 0f
         val mt = est.sumOf { (it.first * it.third).toDouble() }.toFloat() / wsum
@@ -233,14 +239,17 @@ object SmartAuto {
         var temp = mt * 0.85f * conf
         var tint = mi * 0.5f * conf
         if (scene == Scene.SUNSET || scene == Scene.NIGHT) temp = temp.coerceAtLeast(-5f)
-        if (st.warmFrac > 0.15f) temp = temp.coerceAtLeast(-8f)
+        // A warm subject is not a cast, unless a face says the light itself is off.
+        if (st.warmFrac > 0.15f && skinColor == null) temp = temp.coerceAtLeast(-8f)
         val lim = when {
             st.neutralFrac >= 0.2f -> 60f
             skinColor != null -> 45f
             st.neutralFrac >= 0.1f -> 30f
             else -> 12f
         }
-        temp = temp.coerceIn(-lim, lim); tint = tint.coerceIn(-lim * 0.6f, lim * 0.6f)
+        // Green / magenta is rarely a real cast without neutrals or a face to prove it.
+        val tintLim = if (st.neutralFrac >= 0.2f || skinColor != null) lim * 0.6f else 10f
+        temp = temp.coerceIn(-lim, lim); tint = tint.coerceIn(-tintLim, tintLim)
         if (abs(temp) < 4f) temp = 0f
         if (abs(tint) < 4f) tint = 0f
         return temp to tint
@@ -306,7 +315,7 @@ object SmartAuto {
                 else -> 118
             }
             // A well-exposed picture keeps its brightness.
-            if (m0 in 100..150 && scene != Scene.HIGH_KEY && scene != Scene.NIGHT && scene != Scene.LOW_KEY) target = m0
+            if (m0 >= 100 && m0 <= (if (st0.clipHigh < 0.02f) 185 else 150) && scene != Scene.HIGH_KEY && scene != Scene.NIGHT && scene != Scene.LOW_KEY) target = m0
             if (scene != Scene.HIGH_KEY && m0 > target) target = if (m0 < 175) max(target, (m0 - (m0 - target) * 0.5f).toInt()) else 150
             // With faces, the faces are metered (pleasant skin level).
             val useFaces = sk0 != null
@@ -315,7 +324,8 @@ object SmartAuto {
                 if (useFaces) skin(px, w, h, faces)?.let { return it.second }
                 return measure(px, w, h).median
             }
-            val levelTarget = if (useFaces) 135 else target
+            // Faces: a dark face is brought up, a bright one down, a good one is left alone.
+            val levelTarget = if (useFaces) sk0!!.second.coerceIn(125, 170) else target
             fun solve(d: ColorAdjustments, pick: (ColorAdjustments, Float) -> ColorAdjustments, lo0: Float, hi0: Float): Float {
                 var lo = lo0; var hi = hi0
                 repeat(8) {
@@ -343,15 +353,39 @@ object SmartAuto {
             val px1 = pixelsWith(plus(current, delta))
             val st1 = measure(px1, w, h)
             val sk1 = if (useFaces) skin(px1, w, h, faces) else null
-            val (t1, ti1) = whiteBalance(st1, scene, sk1?.first)
+            var (t1, ti1) = whiteBalance(st1, scene, sk1?.first)
+            // Fog, snow, bright minimal pictures: their cool or warm tone is the mood, not a cast.
+            if (scene == Scene.HIGH_KEY) t1 = t1.coerceIn(-15f, 10f)
+            // Black and white points of a washed-out picture (haze, fog, flat light), as Levels:
+            // the darkest tones go down, the brightest up. The Blacks / Whites sliders move them
+            // far too little for that. A high-key picture keeps it gentler (it stays light).
+            val canCurve = !current.hasCurves()
+            val washed = (st1.p005 > 12 || st1.p995 < 238) && st1.p995 - st1.p005 > 20 &&
+                scene != Scene.NIGHT && !(scene == Scene.BACKLIT && useFaces)
+            val levels: List<PointF>? = if (washed && canCurve) {
+                val bIn = st1.p005.toFloat(); val wIn = st1.p995.toFloat()
+                val bOut = if (bIn <= 12f) bIn else if (scene == Scene.HIGH_KEY) max(bIn * 0.45f, 30f) else max(bIn * 0.4f, 6f)
+                val wOut = if (wIn >= 238f) wIn else (wIn + (250f - wIn) * 0.6f).coerceAtMost(250f)
+                // The middle stays where it is: no exposure change is needed to make up for it
+                // (which would push faces and bright parts to white).
+                val mid = st1.median.toFloat()
+                buildList {
+                    add(PointF(0f, 0f))
+                    if (bIn > 0f) add(PointF(bIn, bOut))
+                    if (mid > bIn + 10f && mid < wIn - 10f) add(PointF(mid, mid))
+                    if (wIn < 255f) add(PointF(wIn, wOut))
+                    add(PointF(255f, 255f))
+                }
+            } else null
             // Large bright areas are recovered; tiny light sources may clip.
             val bigBright = (235..255).sumOf { st1.hist[it] }.toFloat() / st1.count
             delta = delta.copy(
                 temperature = t1, tint = ti1,
                 highlights = if (bigBright > 0.03f && scene != Scene.HIGH_KEY) -(bigBright * 300f).coerceAtMost(60f) else 0f,
-                // Black and white points: a washed-out picture gets real blacks and whites.
-                blacks = if (st1.p005 > 12 && scene != Scene.NIGHT && !(scene == Scene.BACKLIT && useFaces)) -((st1.p005 - 5) * 2.5f).coerceAtMost(35f) else 0f,
-                whites = if (st1.p995 < 238) ((248 - st1.p995) * 2.5f).coerceAtMost(35f) else 0f
+                // Without room for a curve (the layer has its own), the sliders do what they can.
+                blacks = if (levels == null && washed && st1.p005 > 12) -((st1.p005 - 5) * 2.5f).coerceAtMost(35f) else 0f,
+                whites = if (levels == null && washed && st1.p995 < 238) ((248 - st1.p995) * 2.5f).coerceAtMost(35f) else 0f,
+                curvesRgb = levels ?: delta.curvesRgb
             )
             delta = withExposure(delta)
 
@@ -359,18 +393,19 @@ object SmartAuto {
             val px2 = pixelsWith(plus(current, delta))
             val st2 = measure(px2, w, h)
             val sk2 = if (useFaces) skin(px2, w, h, faces) else null
-            val (t2, ti2) = whiteBalance(st2, scene, sk2?.first)
+            var (t2, ti2) = whiteBalance(st2, scene, sk2?.first)
+            if (scene == Scene.HIGH_KEY) t2 = t2.coerceIn(-8f, 6f)
             var temp = delta.temperature + (t2 * 0.7f).coerceIn(-20f, 20f)
             var tint = delta.tint + (ti2 * 0.7f).coerceIn(-20f, 20f)
             if (scene == Scene.SUNSET || scene == Scene.NIGHT) { temp = temp.coerceAtLeast(-6f); tint = tint.coerceIn(-6f, 6f) }
             delta = delta.copy(
                 temperature = temp, tint = tint,
-                vibrance = if (scene == Scene.SUNSET) 0f
+                vibrance = if (scene == Scene.SUNSET || scene == Scene.HIGH_KEY) 0f
                     else ((0.22f - st2.meanChroma) * 100f).coerceIn(0f, if (useFaces) 12f else 20f)
             )
 
             // Tone curve from the corrected image; kept only if it does not clip more.
-            if (!current.hasCurves()) {
+            if (canCurve && levels == null) {
                 val st3 = statsWith(delta)
                 var curve = toneCurve(st3, scene)
                 if (curve != null) {
@@ -381,6 +416,8 @@ object SmartAuto {
                     delta = delta.copy(curvesRgb = curve)
                 }
             }
+            // Black and white pictures stay neutral.
+            if (st0.meanChroma < 0.04f) delta = delta.copy(temperature = 0f, tint = 0f, vibrance = 0f)
             // The last steps moved the level a little: solve the exposure once more.
             delta = withExposure(delta)
             // A very dark photo the exposure cannot reach: the rest comes from Brightness (mid-tones).

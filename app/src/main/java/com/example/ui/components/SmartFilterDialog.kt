@@ -45,13 +45,14 @@ fun SmartFilterDialog(
 ) {
     var f by remember(filter.id) { mutableStateOf(filter) }
     fun set(n: SmartFilter) { f = n; onChange(n) }
-    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
         // Clear of the system bars; the controls scroll and the buttons stay visible.
-        val maxPanel = minOf(520f, androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).dp
-        Box(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.BottomCenter) {
+        // The window is edge to edge: keep clear of the status and navigation bars, and use at
+        // most 60% of what is left so the canvas stays visible.
+        BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.BottomCenter) {
             Column(
-                Modifier.fillMaxWidth().widthIn(max = 560.dp).heightIn(max = maxPanel).padding(8.dp)
+                Modifier.fillMaxWidth().widthIn(max = 560.dp).heightIn(max = maxHeight * 0.6f).padding(8.dp)
                     .clip(RoundedCornerShape(16.dp)).background(StudioSurface).padding(14.dp)
             ) {
               Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
