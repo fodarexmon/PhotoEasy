@@ -160,6 +160,24 @@ class ProToolsTest {
     }
 
     @Test
+    fun `smart auto gives a foggy picture depth but keeps it light and cool`() {
+        // Bright, flat, bluish fog with a darker tree: intended mood, low contrast.
+        val fog = scene { x, y, v ->
+            if (x in 55..75 && y in 20..85) Color.rgb(150 + v / 20, 140 + v / 20, 128 + v / 20)
+            else Color.rgb(196 + v / 25, 208 + v / 25, 218 + v / 25)
+        }
+        val (res, out) = corrected(fog)
+        fun darkest(b: Bitmap): Int {
+            var m = 255
+            for (y in 0 until b.height) for (x in 0 until b.width) { val c = b.getPixel(x, y); m = minOf(m, (Color.red(c) + Color.green(c) + Color.blue(c)) / 3) }
+            return m
+        }
+        assertTrue("tree darker: ${darkest(out)} vs ${darkest(fog)}", darkest(out) < darkest(fog) - 30)
+        assertTrue("stays light: ${medianLuma(out)} vs ${medianLuma(fog)}", kotlin.math.abs(medianLuma(out) - medianLuma(fog)) <= 15)
+        assertTrue("mood kept: temperature ${res.delta.temperature}", kotlin.math.abs(res.delta.temperature) <= 16f)
+    }
+
+    @Test
     fun `smart auto removes a colour cast from a neutral scene`() {
         val img = scene { _, _, v -> Color.rgb((v * 0.8).toInt(), (v * 0.9).toInt(), (v * 1.0 + 25).toInt().coerceAtMost(255)) }
         val (res, out) = corrected(img)

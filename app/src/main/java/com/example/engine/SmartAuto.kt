@@ -343,15 +343,35 @@ object SmartAuto {
             val px1 = pixelsWith(plus(current, delta))
             val st1 = measure(px1, w, h)
             val sk1 = if (useFaces) skin(px1, w, h, faces) else null
-            val (t1, ti1) = whiteBalance(st1, scene, sk1?.first)
+            var (t1, ti1) = whiteBalance(st1, scene, sk1?.first)
+            // Fog, snow, bright minimal pictures: their cool or warm tone is the mood, not a cast.
+            if (scene == Scene.HIGH_KEY) t1 = t1.coerceIn(-15f, 10f)
+            // Black and white points of a washed-out picture (haze, fog, flat light), as Levels:
+            // the darkest tones go down, the brightest up. The Blacks / Whites sliders move them
+            // far too little for that. A high-key picture keeps it gentler (it stays light).
+            val canCurve = !current.hasCurves()
+            val washed = (st1.p005 > 12 || st1.p995 < 238) && st1.p995 - st1.p005 > 20 &&
+                scene != Scene.NIGHT && !(scene == Scene.BACKLIT && useFaces)
+            val levels: List<PointF>? = if (washed && canCurve) {
+                val bIn = st1.p005.toFloat(); val wIn = st1.p995.toFloat()
+                val bOut = if (bIn <= 12f) bIn else if (scene == Scene.HIGH_KEY) max(bIn * 0.45f, 30f) else max(bIn * 0.25f, 6f)
+                val wOut = if (wIn >= 238f) wIn else (wIn + (250f - wIn) * 0.8f).coerceAtMost(250f)
+                buildList {
+                    add(PointF(0f, 0f))
+                    if (bIn > 0f) add(PointF(bIn, bOut))
+                    if (wIn < 255f) add(PointF(wIn, wOut))
+                    add(PointF(255f, 255f))
+                }
+            } else null
             // Large bright areas are recovered; tiny light sources may clip.
             val bigBright = (235..255).sumOf { st1.hist[it] }.toFloat() / st1.count
             delta = delta.copy(
                 temperature = t1, tint = ti1,
                 highlights = if (bigBright > 0.03f && scene != Scene.HIGH_KEY) -(bigBright * 300f).coerceAtMost(60f) else 0f,
-                // Black and white points: a washed-out picture gets real blacks and whites.
-                blacks = if (st1.p005 > 12 && scene != Scene.NIGHT && !(scene == Scene.BACKLIT && useFaces)) -((st1.p005 - 5) * 2.5f).coerceAtMost(35f) else 0f,
-                whites = if (st1.p995 < 238) ((248 - st1.p995) * 2.5f).coerceAtMost(35f) else 0f
+                // Without room for a curve (the layer has its own), the sliders do what they can.
+                blacks = if (levels == null && washed && st1.p005 > 12) -((st1.p005 - 5) * 2.5f).coerceAtMost(35f) else 0f,
+                whites = if (levels == null && washed && st1.p995 < 238) ((248 - st1.p995) * 2.5f).coerceAtMost(35f) else 0f,
+                curvesRgb = levels ?: delta.curvesRgb
             )
             delta = withExposure(delta)
 
@@ -359,18 +379,19 @@ object SmartAuto {
             val px2 = pixelsWith(plus(current, delta))
             val st2 = measure(px2, w, h)
             val sk2 = if (useFaces) skin(px2, w, h, faces) else null
-            val (t2, ti2) = whiteBalance(st2, scene, sk2?.first)
+            var (t2, ti2) = whiteBalance(st2, scene, sk2?.first)
+            if (scene == Scene.HIGH_KEY) t2 = t2.coerceIn(-8f, 6f)
             var temp = delta.temperature + (t2 * 0.7f).coerceIn(-20f, 20f)
             var tint = delta.tint + (ti2 * 0.7f).coerceIn(-20f, 20f)
             if (scene == Scene.SUNSET || scene == Scene.NIGHT) { temp = temp.coerceAtLeast(-6f); tint = tint.coerceIn(-6f, 6f) }
             delta = delta.copy(
                 temperature = temp, tint = tint,
-                vibrance = if (scene == Scene.SUNSET) 0f
+                vibrance = if (scene == Scene.SUNSET || scene == Scene.HIGH_KEY) 0f
                     else ((0.22f - st2.meanChroma) * 100f).coerceIn(0f, if (useFaces) 12f else 20f)
             )
 
             // Tone curve from the corrected image; kept only if it does not clip more.
-            if (!current.hasCurves()) {
+            if (canCurve && levels == null) {
                 val st3 = statsWith(delta)
                 var curve = toneCurve(st3, scene)
                 if (curve != null) {
