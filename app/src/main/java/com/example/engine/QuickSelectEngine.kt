@@ -21,7 +21,14 @@ data class QuickSelectOptions(
     /** How strongly colour edges stop the growth (0 = ignores edges, 100 = stops at faint edges). */
     val edgeSensitivity: Int = 60,
     /** Fill small holes and snap a soft, anti-aliased edge to the object outline. */
-    val autoEnhance: Boolean = true
+    val autoEnhance: Boolean = true,
+    /**
+     * Brush hardness (10..100 %): the part of the brush whose colours define the object and are
+     * taken for sure. Soft = only the centre, so a brush touching the background stays clean.
+     */
+    val hardness: Int = 60,
+    /** Brush spacing (1..100 % of the diameter) between the stroke's dabs, as in Photoshop. */
+    val spacing: Int = 25
 )
 
 /**
@@ -107,6 +114,21 @@ object QuickSelectEngine {
         )
     }
 
+    /** [pts] thinned so consecutive dabs are at least [gap] apart (the last point is always kept). */
+    internal fun spaced(pts: List<PointF>, gap: Float): List<PointF> {
+        if (pts.size <= 2) return pts
+        val out = ArrayList<PointF>(pts.size)
+        var last = pts[0]
+        out.add(last)
+        for (i in 1 until pts.size - 1) {
+            val p = pts[i]
+            val dx = p.x - last.x; val dy = p.y - last.y
+            if (dx * dx + dy * dy >= gap * gap) { out.add(p); last = p }
+        }
+        out.add(pts[pts.size - 1])
+        return out
+    }
+
     /** Colour gate in delta E for a 5..100 tolerance. */
     fun toleranceToDeltaE(tolerance: Int): Float {
         val t = tolerance.coerceIn(5, 100).toFloat()
@@ -188,29 +210,31 @@ object QuickSelectEngine {
     /**
      * Quick Selection into [docMask] (document-space ALPHA_8).
      *
-     * @param seedPoints the stroke points to grow from (document space).
+     * @param seedPointsIn the stroke points to grow from (document space).
      * @param modelPoints the points whose colours define the object (usually the whole stroke so far,
-     *   so a live stroke keeps a consistent colour model); defaults to [seedPoints].
+     *   so a live stroke keeps a consistent colour model); defaults to [seedPointsIn].
      * @param brushRadius brush radius in document pixels.
      * @return true when something was selected.
      */
     fun select(
         source: QuickSelectSource,
         docMask: Bitmap,
-        seedPoints: List<PointF>,
+        seedPointsIn: List<PointF>,
         brushRadius: Float,
         mode: SelectionMode,
         options: QuickSelectOptions = QuickSelectOptions(),
-        modelPoints: List<PointF> = seedPoints,
+        modelPoints: List<PointF> = seedPointsIn,
         isCancelled: (() -> Boolean)? = null
     ): Boolean {
-        if (seedPoints.isEmpty()) return false
+        if (seedPointsIn.isEmpty()) return false
         val w = source.width
         val h = source.height
         if (w <= 0 || h <= 0 || docMask.width <= 0 || docMask.height <= 0) return false
         val sx = source.docScaleX
         val sy = source.docScaleY
         val rS = max(1f, brushRadius * (sx + sy) / 2f)
+        // Dabs along the stroke every [spacing] % of the brush diameter (document pixels).
+        val seedPoints = spaced(seedPointsIn, max(0.5f, brushRadius * 2f * options.spacing.coerceIn(1, 100) / 100f))
         val lab = source.lab
         val edge = source.edge
 
@@ -233,7 +257,7 @@ object QuickSelectEngine {
         val n = lw * lh
 
         // --- Foreground model: colours under the brush centre (inner 60%) of the model points.
-        val core = max(0.75f, rS * 0.6f)
+        val core = max(0.75f, rS * options.hardness.coerceIn(10, 100) / 100f)
         val fgSamples = IntArray(4096)
         var fgCount = 0
         var fgOpaque = 0

@@ -225,6 +225,8 @@ fun CanvasView(
     selectionRevision: Long = 0L,
     isMagneticSnap: Boolean = false,
     magicWandTolerance: Int = 30,
+    /** 100 (perceptual) or 255 (Photoshop tolerance). */
+    magicWandMaxTolerance: Int = 100,
     onMagicWandDrag: ((Int, Int, Int, com.example.ui.viewmodel.StrokePhase) -> Unit)? = null,
     editableShape: com.example.ui.viewmodel.EditableShape? = null,
     shapeFromCenter: Boolean = false,
@@ -1217,7 +1219,9 @@ fun CanvasView(
                                     }
                                     if (dragging) {
                                         change.consume()
-                                        val tol = (startTolerance + (dx / pxPerStep).toInt()).coerceIn(0, 100)
+                                        // Photoshop scale moves in bigger steps so a drag covers 0..255.
+                                        val stepsPerPx = if (magicWandMaxTolerance > 100) 2.55f else 1f
+                                        val tol = (startTolerance + (dx / pxPerStep * stepsPerPx).toInt()).coerceIn(0, magicWandMaxTolerance)
                                         wandBubble = change.position to tol
                                         if (tol != lastTolerance) {
                                             lastTolerance = tol

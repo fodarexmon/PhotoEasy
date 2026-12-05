@@ -1448,4 +1448,12 @@
     <string name="status_auto_tone">تم التناغم الآلي (كل قناة مُدّت على حدة كما في فوتوشوب)</string>
     <string name="status_auto_contrast">تم التباين الآلي</string>
     <string name="status_auto_color">تم التلوين الآلي</string>
+    <string name="select_brush_hardness">الصلابة</string>
+    <string name="select_brush_spacing">التباعد</string>
+    <string name="select_tolerance_ps">التفاوت (0–255، فوتوشوب)</string>
+    <string name="select_wand_tol_perceptual">إدراكي (1–100)</string>
+    <string name="select_wand_tol_photoshop">فوتوشوب RGB (0–255)</string>
+    <string name="select_grow_colour">تمدد بالألوان</string>
+    <string name="select_similar">مشابه</string>
+    <string name="status_no_selection_for_similar">حدّد جزءًا أولًا: «مشابه» و«تمدد بالألوان» يوسّعان التحديد بألوانه</string>
 </resources>
