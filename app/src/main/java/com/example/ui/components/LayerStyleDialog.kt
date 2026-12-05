@@ -49,11 +49,13 @@ fun LayerStyleDialog(
         mutableIntStateOf(when { initial.shadowOn -> 0; initial.glowOn -> 1; initial.innerGlowOn -> 2; initial.strokeOn -> 3; else -> 0 })
     }
     var picking by remember { mutableIntStateOf(-1) }
+    // The app window's bar sizes (Compose in a Dialog gets none: see rememberHostBarsPadding).
+    val bars = rememberHostBarsPadding()
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
+        fullScreenUndimmed(LocalView.current)
         // The window is edge to edge: keep clear of the status and navigation bars, and use at
         // most 60% of what is left so the canvas stays visible.
-        BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding(), contentAlignment = Alignment.BottomCenter) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(bars), contentAlignment = Alignment.BottomCenter) {
             Column(
                 Modifier.fillMaxWidth().widthIn(max = 560.dp).heightIn(max = maxHeight * 0.6f).padding(8.dp)
                     .clip(RoundedCornerShape(16.dp)).background(StudioSurface).padding(14.dp)
