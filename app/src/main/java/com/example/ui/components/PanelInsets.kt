@@ -76,6 +76,25 @@ fun SafePanelBox(safe: IntArray, content: @Composable BoxWithConstraintsScope.()
     )
 }
 
+/**
+ * Height of the navigation bar of the app's window, for popups (menus) that are drawn under it
+ * with targetSdk 35+ but get no insets: their last items need this much room to scroll clear.
+ */
+@Composable
+fun rememberNavBarHeight(): androidx.compose.ui.unit.Dp {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    return remember(view, density) {
+        val ins = ViewCompat.getRootWindowInsets(view.rootView)
+            ?.getInsets(WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout())
+        val px = ins?.bottom ?: run {
+            val id = view.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            if (id != 0) view.resources.getDimensionPixelSize(id) else 0
+        }
+        with(density) { px.toDp() }
+    }
+}
+
 /** Makes the dialog window holding [dialogView] full screen and leaves the canvas undimmed. */
 fun fullScreenUndimmed(dialogView: View) {
     val window = (dialogView.parent as? DialogWindowProvider)?.window ?: return

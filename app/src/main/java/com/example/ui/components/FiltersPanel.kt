@@ -873,9 +873,43 @@ fun ProEffectControls(effect: ProFilterType, params: com.example.engine.ProEffec
             ProEffectSlider(stringResource(R.string.effect_texture), p.p2, 0f..100f, "%") { v -> upd { it.copy(p2 = v) } }
         }
         ProFilterType.SHARPEN -> {
+            // Smart Sharpen: what to remove (Gaussian = unsharp mask; lens / motion = deconvolution).
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(horizontal = 4.dp).horizontalScroll(rememberScrollState())) {
+                listOf(0 to R.string.sharpen_remove_gaussian, 1 to R.string.sharpen_remove_lens, 2 to R.string.sharpen_remove_motion).forEach { (m, label) ->
+                    FilterChip(
+                        selected = p.mode == m,
+                        onClick = { upd { it.copy(mode = m) } },
+                        label = { Text(stringResource(label), fontSize = 12.sp) },
+                        modifier = Modifier.heightIn(min = 38.dp).testTag("chip_sharpen_mode_$m")
+                    )
+                }
+            }
             ProEffectSlider(stringResource(R.string.effect_amount), p.p1, 0f..500f, "%") { v -> upd { it.copy(p1 = v) } }
-            ProEffectSlider(stringResource(R.string.effect_radius), p.p2, 0.1f..10f, "px") { v -> upd { it.copy(p2 = v) } }
-            ProEffectSlider(stringResource(R.string.effect_threshold), p.p3, 0f..50f, "") { v -> upd { it.copy(p3 = v) } }
+            ProEffectSlider(stringResource(R.string.effect_radius), p.p2, 0.1f..64f, "px") { v -> upd { it.copy(p2 = v) } }
+            if (p.mode == 2) {
+                ProEffectSlider(stringResource(R.string.effect_angle), p.angle, -90f..90f, "°", step = 1f) { v -> upd { it.copy(angle = v) } }
+            }
+            ProEffectSlider(stringResource(R.string.sharpen_reduce_noise), p.p4, 0f..100f, "%") { v -> upd { it.copy(p4 = v) } }
+            ProEffectSlider(stringResource(R.string.effect_threshold), p.p3, 0f..255f, "") { v -> upd { it.copy(p3 = v) } }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
+                FilterChip(
+                    selected = p.halo,
+                    onClick = { upd { it.copy(halo = !it.halo) } },
+                    label = { Text(stringResource(R.string.sharpen_no_halos), fontSize = 12.sp) },
+                    modifier = Modifier.heightIn(min = 38.dp).testTag("chip_sharpen_halo")
+                )
+            }
+            // Fade the sharpening in the shadows / highlights (Photoshop's Shadows / Highlights).
+            var tonalOpen by remember { mutableStateOf(p.p5 > 0f || p.p7 > 0f) }
+            TextButton(onClick = { tonalOpen = !tonalOpen }) {
+                Text((if (tonalOpen) "▾ " else "▸ ") + stringResource(R.string.sharpen_shadows_highlights), fontSize = 12.sp)
+            }
+            if (tonalOpen) {
+                ProEffectSlider(stringResource(R.string.sharpen_shadows_fade), p.p5, 0f..100f, "%") { v -> upd { it.copy(p5 = v) } }
+                ProEffectSlider(stringResource(R.string.sharpen_shadows_width), p.p6, 1f..100f, "%") { v -> upd { it.copy(p6 = v) } }
+                ProEffectSlider(stringResource(R.string.sharpen_highlights_fade), p.p7, 0f..100f, "%") { v -> upd { it.copy(p7 = v) } }
+                ProEffectSlider(stringResource(R.string.sharpen_highlights_width), p.p8, 1f..100f, "%") { v -> upd { it.copy(p8 = v) } }
+            }
         }
         ProFilterType.NOISE_REDUCTION -> {
             ProEffectSlider(stringResource(R.string.effect_luminance_noise), p.p1, 0f..100f, "%") { v -> upd { it.copy(p1 = v) } }

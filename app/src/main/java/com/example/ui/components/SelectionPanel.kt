@@ -52,6 +52,12 @@ fun SelectionPanel(
     onQuickToleranceChange: (Int) -> Unit = {},
     quickEdgeSensitivity: Int = 60,
     onQuickEdgeSensitivityChange: (Int) -> Unit = {},
+    quickHardness: Int = 60,
+    quickSpacing: Int = 25,
+    onQuickBrushChange: (Int, Int) -> Unit = { _, _ -> },
+    /** Photoshop's Select › Similar and Select › Grow (by colour); null hides them. */
+    onSelectSimilar: (() -> Unit)? = null,
+    onGrowByColour: (() -> Unit)? = null,
     canUndoSelection: Boolean,
     canRedoSelection: Boolean,
     onToolSelect: (SelectionToolType) -> Unit,
@@ -204,6 +210,20 @@ fun SelectionPanel(
                 valueRange = 0f..100f,
                 onValueChange = { onQuickEdgeSensitivityChange(it.toInt()) }
             )
+            SelectionSlider(
+                label = stringResource(R.string.select_brush_hardness),
+                valueLabel = "${quickHardness}%",
+                value = quickHardness.toFloat(),
+                valueRange = 10f..100f,
+                onValueChange = { onQuickBrushChange(it.toInt(), quickSpacing) }
+            )
+            SelectionSlider(
+                label = stringResource(R.string.select_brush_spacing),
+                valueLabel = "${quickSpacing}%",
+                value = quickSpacing.toFloat(),
+                valueRange = 1f..100f,
+                onValueChange = { onQuickBrushChange(quickHardness, it.toInt()) }
+            )
             Text(
                 stringResource(R.string.select_quick_subtract_hint),
                 color = Color.Gray,
@@ -312,13 +332,31 @@ fun SelectionPanel(
                 fontSize = 11.sp,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
             )
+            // Photoshop's tolerance (0..255 per RGB channel) or the perceptual one (1..100).
+            val psTol = wandOptions.photoshopTolerance
             SelectionSlider(
-                label = stringResource(R.string.select_tolerance),
+                label = stringResource(if (psTol) R.string.select_tolerance_ps else R.string.select_tolerance),
                 valueLabel = tolerance.toString(),
                 value = tolerance.toFloat(),
-                valueRange = 1f..100f,
+                valueRange = if (psTol) 0f..255f else 1f..100f,
                 onValueChange = { onToleranceChange(it.toInt()) }
             )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !psTol,
+                    onClick = { onWandOptionsChange(wandOptions.copy(photoshopTolerance = false)) },
+                    label = { Text(stringResource(R.string.select_wand_tol_perceptual), fontSize = 12.sp) }
+                )
+                FilterChip(
+                    selected = psTol,
+                    onClick = { onWandOptionsChange(wandOptions.copy(photoshopTolerance = true)) },
+                    label = { Text(stringResource(R.string.select_wand_tol_photoshop), fontSize = 12.sp) },
+                    modifier = Modifier.testTag("chip_wand_ps_tolerance")
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -355,6 +393,15 @@ fun SelectionPanel(
                         selected = wandOptions.sampleSize == size,
                         onClick = { onWandOptionsChange(wandOptions.copy(sampleSize = size)) },
                         label = { Text(stringResource(res), fontSize = 12.sp) }
+                    )
+                }
+                // Photoshop's larger averages (noisy photos, patterned fabric).
+                listOf(11, 31, 51, 101).forEach { size ->
+                    FilterChip(
+                        selected = wandOptions.sampleSize == size,
+                        onClick = { onWandOptionsChange(wandOptions.copy(sampleSize = size)) },
+                        label = { Text("${size}×$size", fontSize = 12.sp) },
+                        modifier = Modifier.testTag("chip_wand_sample_$size")
                     )
                 }
             }
@@ -424,6 +471,12 @@ fun SelectionPanel(
             )
             OutlinedButton(onClick = onSelectAllClick, modifier = Modifier.heightIn(min = 44.dp)) { Text(stringResource(R.string.select_all), fontSize = 12.sp) }
             OutlinedButton(onClick = onInvertClick, modifier = Modifier.heightIn(min = 44.dp)) { Text(stringResource(R.string.select_invert), fontSize = 12.sp) }
+            onGrowByColour?.let {
+                OutlinedButton(onClick = it, modifier = Modifier.heightIn(min = 44.dp).testTag("btn_sel_grow_colour")) { Text(stringResource(R.string.select_grow_colour), fontSize = 12.sp) }
+            }
+            onSelectSimilar?.let {
+                OutlinedButton(onClick = it, modifier = Modifier.heightIn(min = 44.dp).testTag("btn_sel_similar")) { Text(stringResource(R.string.select_similar), fontSize = 12.sp) }
+            }
             OutlinedButton(onClick = onClearClick, modifier = Modifier.heightIn(min = 44.dp)) { Text(stringResource(R.string.select_clear), fontSize = 12.sp) }
             Button(
                 onClick = onCopyLayerClick,

@@ -679,6 +679,109 @@ class ProToolsTest {
         assertEquals(hole.blendIf, l.blendIf)
     }
 
+    // --- Magic wand: Photoshop tolerance, big samples, Similar / Grow; Quick Selection spacing ----
+
+    @Test
+    fun `wand photoshop tolerance compares each rgb channel within 0-255 levels`() {
+        val bmp = Bitmap.createBitmap(40, 10, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 10) for (x in 0 until 40) bmp.setPixel(x, y, if (x < 20) Color.rgb(100, 100, 100) else Color.rgb(120, 100, 100))
+        val src = com.example.engine.MagicWandEngine.buildSource(bmp, 40, 10, rgb = true)
+        val opts = com.example.engine.WandOptions(sampleSize = 1, cleanNoise = false, softEdges = false, photoshopTolerance = true)
+        fun sel(tol: Int) = com.example.engine.MagicWandEngine.computeMask(src, 5.5f, 5.5f, tol, true, opts, null)!!
+        assertEquals(0, sel(19)[5 * 40 + 30].toInt())
+        assertEquals(255, sel(20)[5 * 40 + 30].toInt() and 0xFF)
+        assertEquals(0, sel(0)[5 * 40 + 30].toInt())
+        assertEquals(255, sel(0)[5 * 40 + 10].toInt() and 0xFF)
+        // A 101 x 101 sample averages a big area (allowed, no crash).
+        val big = com.example.engine.MagicWandEngine.computeMask(src, 5.5f, 5.5f, 10, true, opts.copy(sampleSize = 101), null)
+        assertTrue(big != null)
+    }
+
+    @Test
+    fun `select similar adds same colours anywhere and grow only touching ones`() {
+        val w = 60; val h = 20
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        for (y in 5 until 15) { for (x in 5 until 15) bmp.setPixel(x, y, Color.RED); for (x in 40 until 50) bmp.setPixel(x, y, Color.RED) }
+        // Red next to the first square, touching it: grow reaches it.
+        for (y in 5 until 15) for (x in 15 until 18) bmp.setPixel(x, y, Color.rgb(240, 10, 10))
+        val src = com.example.engine.MagicWandEngine.buildSource(bmp, w, h)
+        fun startMask(): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8).also {
+            android.graphics.Canvas(it).drawRect(6f, 6f, 13f, 13f, android.graphics.Paint().apply { color = Color.BLACK })
+        }
+        val opts = com.example.engine.WandOptions(cleanNoise = false, softEdges = false)
+        fun a(m: Bitmap, x: Int, y: Int) = m.copy(Bitmap.Config.ARGB_8888, false).getPixel(x, y) ushr 24
+        val similar = startMask()
+        assertTrue(com.example.engine.MagicWandEngine.extendByColour(src, similar, 20, contiguous = false, options = opts))
+        assertTrue(a(similar, 45, 10) > 200)   // the far square
+        assertTrue(a(similar, 16, 10) > 200)   // the touching strip
+        assertTrue(a(similar, 30, 10) < 50)    // white stays out
+        val grow = startMask()
+        assertTrue(com.example.engine.MagicWandEngine.extendByColour(src, grow, 20, contiguous = true, options = opts))
+        assertTrue(a(grow, 16, 10) > 200)
+        assertTrue(a(grow, 45, 10) < 50)
+    }
+
+    @Test
+    fun `quick selection spacing thins the stroke dabs`() {
+        val pts = (0..100).map { android.graphics.PointF(it.toFloat(), 0f) }
+        val spaced = com.example.engine.QuickSelectEngine.spaced(pts, 10f)
+        assertEquals(11, spaced.size) // 0, 10, ..., 90 and the last point (100)
+        assertEquals(pts.size, com.example.engine.QuickSelectEngine.spaced(pts, 0.5f).size)
+    }
+
+    // --- Smart Sharpen -----------------------------------------------------------------------
+
+    private fun bars(w: Int, h: Int): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+        for (y in 0 until h) for (x in 0 until w) setPixel(x, y, if ((x / 6) % 2 == 0) Color.rgb(60, 60, 60) else Color.rgb(190, 190, 190))
+    }
+
+    private fun boxBlurH(b: Bitmap, len: Int): Bitmap {
+        val out = b.copy(Bitmap.Config.ARGB_8888, true)
+        for (y in 0 until b.height) for (x in 0 until b.width) {
+            var s = 0
+            for (k in -(len / 2)..(len / 2)) s += Color.red(b.getPixel((x + k).coerceIn(0, b.width - 1), y))
+            val v = s / len
+            out.setPixel(x, y, Color.rgb(v, v, v))
+        }
+        return out
+    }
+
+    private fun err(a: Bitmap, b: Bitmap): Double {
+        var e = 0.0
+        for (y in 4 until a.height - 4) for (x in 8 until a.width - 8) e += kotlin.math.abs(Color.red(a.getPixel(x, y)) - Color.red(b.getPixel(x, y)))
+        return e
+    }
+
+    @Test
+    fun `smart sharpen motion deconvolution brings back detail`() {
+        val sharp = bars(72, 16)
+        val blurred = boxBlurH(sharp, 5)
+        val p = com.example.engine.ProEffectParams(100f, 2.5f, 0f, mode = 2, angle = 0f)
+        val fixed = com.example.engine.ProEffects.apply(blurred, com.example.data.model.ProFilterType.SHARPEN, p)
+        assertTrue("error ${err(fixed, sharp)} vs ${err(blurred, sharp)}", err(fixed, sharp) < err(blurred, sharp) * 0.9)
+    }
+
+    @Test
+    fun `smart sharpen lens deconvolution brings back detail`() {
+        val sharp = bars(72, 72)
+        val blurred = com.example.engine.ProEffects.gaussian(sharp, 1.2f)
+        val p = com.example.engine.ProEffectParams(100f, 2f, 0f, mode = 1)
+        val fixed = com.example.engine.ProEffects.apply(blurred, com.example.data.model.ProFilterType.SHARPEN, p)
+        assertTrue("error ${err(fixed, sharp)} vs ${err(blurred, sharp)}", err(fixed, sharp) < err(blurred, sharp))
+    }
+
+    @Test
+    fun `smart sharpen without halos does not overshoot an edge`() {
+        val edge = Bitmap.createBitmap(40, 8, Bitmap.Config.ARGB_8888).apply {
+            for (y in 0 until 8) for (x in 0 until 40) setPixel(x, y, if (x < 20) Color.rgb(80, 80, 80) else Color.rgb(160, 160, 160))
+        }
+        fun maxRed(b: Bitmap): Int { var m = 0; for (x in 0 until 40) m = maxOf(m, Color.red(b.getPixel(x, 4))); return m }
+        val usm = com.example.engine.ProEffects.apply(edge, com.example.data.model.ProFilterType.SHARPEN, com.example.engine.ProEffectParams(400f, 3f, 0f))
+        val clean = com.example.engine.ProEffects.apply(edge, com.example.data.model.ProFilterType.SHARPEN, com.example.engine.ProEffectParams(400f, 3f, 0f, halo = true))
+        assertTrue("plain USM has a halo: ${maxRed(usm)}", maxRed(usm) > 200)
+        assertTrue("limited: ${maxRed(clean)}", maxRed(clean) <= 172)
+    }
+
     // --- Layer Style (fx) ------------------------------------------------------------------
 
     @Test

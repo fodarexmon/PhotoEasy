@@ -1444,4 +1444,22 @@
     <string name="status_auto_tone">Auto Tone applied (each channel stretched, as in Photoshop)</string>
     <string name="status_auto_contrast">Auto Contrast applied</string>
     <string name="status_auto_color">Auto Color applied</string>
+    <string name="select_brush_hardness">Hardness</string>
+    <string name="select_brush_spacing">Spacing</string>
+    <string name="select_tolerance_ps">Tolerance (0–255, Photoshop)</string>
+    <string name="select_wand_tol_perceptual">Perceptual (1–100)</string>
+    <string name="select_wand_tol_photoshop">Photoshop RGB (0–255)</string>
+    <string name="select_grow_colour">Grow (colour)</string>
+    <string name="select_similar">Similar</string>
+    <string name="status_no_selection_for_similar">Make a selection first: Similar and Grow extend it by its colours</string>
+    <string name="sharpen_remove_gaussian">Gaussian Blur</string>
+    <string name="sharpen_remove_lens">Lens Blur</string>
+    <string name="sharpen_remove_motion">Motion Blur</string>
+    <string name="sharpen_reduce_noise">Reduce Noise</string>
+    <string name="sharpen_no_halos">No halos (more accurate)</string>
+    <string name="sharpen_shadows_highlights">Shadows / Highlights</string>
+    <string name="sharpen_shadows_fade">Shadows: fade</string>
+    <string name="sharpen_shadows_width">Shadows: tonal width</string>
+    <string name="sharpen_highlights_fade">Highlights: fade</string>
+    <string name="sharpen_highlights_width">Highlights: tonal width</string>
 </resources>

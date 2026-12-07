@@ -33,7 +33,15 @@ data class ProEffectParams(
     /** Tilt-shift focus line angle, degrees. */
     val angle: Float = 0f,
     /** Effect opacity 0..100 (mixes the result with the original). */
-    val fade: Float = 100f
+    val fade: Float = 100f,
+    /** Smart Sharpen: reduce noise %, shadows fade % / tonal width %, highlights fade % / tonal width %. */
+    val p4: Float = 0f,
+    val p5: Float = 0f,
+    val p6: Float = 50f,
+    val p7: Float = 0f,
+    val p8: Float = 50f,
+    /** Smart Sharpen: limit overshoot (no halos). */
+    val halo: Boolean = false
 )
 
 /**
@@ -63,7 +71,7 @@ object ProEffects {
         ProFilterType.GAUSSIAN_BLUR -> ProEffectParams(8f)
         ProFilterType.SURFACE_BLUR -> ProEffectParams(8f, 20f)
         ProFilterType.OIL_PAINT -> ProEffectParams(3f, 40f)
-        ProFilterType.SHARPEN -> ProEffectParams(120f, 1.2f, 2f)
+        ProFilterType.SHARPEN -> ProEffectParams(120f, 1.2f, 2f, p4 = 10f, halo = true)
         ProFilterType.NOISE_REDUCTION -> ProEffectParams(40f, 50f, 50f)
         ProFilterType.MOTION_BLUR -> ProEffectParams(30f, 0f)
         ProFilterType.RADIAL_BLUR -> ProEffectParams(30f)
@@ -108,7 +116,7 @@ object ProEffects {
             ProFilterType.GAUSSIAN_BLUR -> gaussianPixels(src, w, h, p.p1, ctx)
             ProFilterType.SURFACE_BLUR -> surfaceBlur(src, w, h, p.p1, p.p2, ctx)
             ProFilterType.OIL_PAINT -> oilPaint(src, w, h, p.p1, p.p2, ctx)
-            ProFilterType.SHARPEN -> sharpen(src, w, h, p.p1, p.p2, p.p3, ctx)
+            ProFilterType.SHARPEN -> sharpen(src, w, h, p, ctx)
             ProFilterType.NOISE_REDUCTION -> denoise(src, w, h, p.p1, p.p2, p.p3, ctx)
             ProFilterType.MOTION_BLUR -> motionBlur(src, w, h, p.p1, p.p2, ctx)
             ProFilterType.RADIAL_BLUR -> radialBlur(src, w, h, p.p1, p.mode, p.centerX, p.centerY, ctx)
@@ -523,42 +531,156 @@ object ProEffects {
         }
     }
 
-    private fun sharpen(src: IntArray, w: Int, h: Int, amountPct: Float, radius: Float, threshold: Float, ctx: Ctx): IntArray {
-        val amt = (amountPct / 100f).coerceIn(0f, 5f)
-        val sigma = radius.coerceIn(0.1f, 50f)
-        val thr = threshold.coerceIn(0f, 255f)
+    /**
+     * Smart Sharpen (Photoshop), on luminance only so edges get no colour fringes:
+     *  - [ProEffectParams.mode] 0 = Gaussian Blur (unsharp mask), 1 = Lens Blur and 2 = Motion
+     *    Blur at [ProEffectParams.angle]: these two are removed by Richardson-Lucy deconvolution,
+     *    which brings back detail instead of only outlining edges;
+     *  - threshold (0..255, soft): small differences (noise, skin texture) are left alone;
+     *  - [ProEffectParams.halo]: the result never overshoots the darkest / lightest neighbour,
+     *    so strong amounts give no white or black halo;
+     *  - [ProEffectParams.p4] reduce noise: weak detail (grain) is not amplified;
+     *  - shadows / highlights: sharpening faded in the darkest / lightest tones
+     *    (p5 / p7 amount, p6 / p8 tonal width, in %).
+     */
+    private fun sharpen(src: IntArray, w: Int, h: Int, p: ProEffectParams, ctx: Ctx): IntArray {
+        val amt = (p.p1 / 100f).coerceIn(0f, 5f)
+        val radius = p.p2.coerceIn(0.1f, 64f)
+        val thr = p.p3.coerceIn(0f, 255f)
         val out = src.copyOf()
         if (amt <= 0f) return out
-        val pad = ceil(sigma * 3f).toInt() + 2
-        strips(h, pad, ctx, 0f, 1f) { ps, sh, co, ch ->
+        val mode = p.mode.coerceIn(0, 2)
+        val noise = (p.p4 / 100f).coerceIn(0f, 1f)
+        val shFade = (p.p5 / 100f).coerceIn(0f, 1f); val shWidth = (p.p6 / 100f).coerceIn(0.01f, 1f)
+        val hiFade = (p.p7 / 100f).coerceIn(0f, 1f); val hiWidth = (p.p8 / 100f).coerceIn(0.01f, 1f)
+        val tonal = shFade > 0f || hiFade > 0f
+        // Deconvolution settings.
+        val sigma = if (mode == 1) (radius * 0.6f).coerceIn(0.3f, 16f) else radius.coerceIn(0.1f, 50f)
+        val len = (radius * 2f).roundToInt().coerceIn(2, 60)
+        val iters = when (mode) {
+            1 -> (30f / (sigma + 2f)).roundToInt().coerceIn(4, 10)
+            2 -> 5
+            else -> 0
+        }
+        val rad = Math.toRadians(p.angle.toDouble())
+        val ux = cos(rad).toFloat(); val uy = -sin(rad).toFloat()
+        val pad = when (mode) {
+            1 -> (ceil(sigma * 3f).toInt() + 1) * 2 * iters
+            2 -> (len * iters * abs(uy)).toInt() + 2
+            else -> ceil(sigma * 3f).toInt()
+        } + 8
+        strips(h, pad, ctx, 0f, 1f, rows = max(192, pad)) { ps, sh, co, ch ->
             val n = w * sh
             val y = FloatArray(n)
             for (i in 0 until n) {
                 val c = src[ps * w + i]
                 y[i] = 0.299f * ((c shr 16) and 0xFF) + 0.587f * ((c shr 8) and 0xFF) + 0.114f * (c and 0xFF)
             }
-            val blur = FloatArray(n)
-            gaussPlane(y, blur, w, sh, sigma)
-            for (row in co until co + ch) for (x in 0 until w) {
-                val i = row * w + x
-                var d = y[i] - blur[i]
-                val ad = abs(d)
-                // Soft threshold: small differences (noise, skin texture) are left alone.
-                if (thr > 0f && ad < thr * 2f) {
-                    val t = (ad / (thr * 2f))
-                    d *= t * t
+            // The sharpened luminance's difference from the original, per pixel.
+            val d = FloatArray(n)
+            when (mode) {
+                0 -> {
+                    val blur = FloatArray(n)
+                    gaussPlane(y, blur, w, sh, sigma)
+                    for (i in 0 until n) d[i] = y[i] - blur[i]
                 }
-                val delta = amt * d
-                val gi = (ps + row) * w + x
-                val c = src[gi]
-                if ((c ushr 24) == 0) continue
-                val rr = (((c shr 16) and 0xFF) + delta).roundToInt().coerceIn(0, 255)
-                val gg = (((c shr 8) and 0xFF) + delta).roundToInt().coerceIn(0, 255)
-                val bb = ((c and 0xFF) + delta).roundToInt().coerceIn(0, 255)
-                out[gi] = (c and 0xFF000000.toInt()) or (rr shl 16) or (gg shl 8) or bb
+                else -> {
+                    // Richardson-Lucy: est <- est * K'(y / K(est)); +1 keeps it positive.
+                    val obs = FloatArray(n) { y[it] + 1f }
+                    var est = obs.copyOf()
+                    val conv = FloatArray(n); val ratio = FloatArray(n); val back = FloatArray(n)
+                    fun psf(a: FloatArray, o: FloatArray) {
+                        if (mode == 1) gaussPlane(a, o, w, sh, sigma) else lineBlur(a, o, w, sh, len, ux, uy)
+                    }
+                    repeat(iters) {
+                        ctx.check()
+                        psf(est, conv)
+                        for (i in 0 until n) ratio[i] = obs[i] / max(conv[i], 1e-3f)
+                        psf(ratio, back) // the PSF is symmetric: correlation = convolution
+                        val ne = FloatArray(n)
+                        for (i in 0 until n) ne[i] = (est[i] * back[i]).coerceIn(0f, 400f)
+                        est = ne
+                    }
+                    for (i in 0 until n) d[i] = est[i] - obs[i]
+                }
+            }
+            // Local range for halo control (3 x 3 neighbourhood of the original).
+            for (row in co until co + ch) {
+                for (x in 0 until w) {
+                    val i = row * w + x
+                    var dd = d[i]
+                    val ad = abs(dd)
+                    // Reduce noise: weak detail is grain, it is not amplified.
+                    if (noise > 0f) {
+                        val t = noise * 10f
+                        dd *= ad / (ad + t)
+                    }
+                    // Soft threshold.
+                    if (thr > 0f && ad < thr * 2f) {
+                        val t = ad / (thr * 2f)
+                        dd *= t * t
+                    }
+                    var delta = amt * dd
+                    val yi = y[i]
+                    if (tonal) {
+                        val l = yi / 255f
+                        var k = 1f
+                        if (shFade > 0f) k *= 1f - shFade * (1f - smooth01(l / shWidth))
+                        if (hiFade > 0f) k *= 1f - hiFade * (1f - smooth01((1f - l) / hiWidth))
+                        delta *= k
+                    }
+                    if (p.halo) {
+                        var mn = yi; var mx = yi
+                        for (dy in -1..1) {
+                            val r2 = row + dy
+                            if (r2 < 0 || r2 >= sh) continue
+                            for (dx in -1..1) {
+                                val x2 = x + dx
+                                if (x2 < 0 || x2 >= w) continue
+                                val v = y[r2 * w + x2]
+                                if (v < mn) mn = v
+                                if (v > mx) mx = v
+                            }
+                        }
+                        // A little overshoot keeps the crispness; more becomes a halo.
+                        val m = 2f + (mx - mn) * 0.1f
+                        delta = (yi + delta).coerceIn(mn - m, mx + m) - yi
+                    }
+                    val gi = (ps + row) * w + x
+                    val c = src[gi]
+                    if ((c ushr 24) == 0) continue
+                    val rr = (((c shr 16) and 0xFF) + delta).roundToInt().coerceIn(0, 255)
+                    val gg = (((c shr 8) and 0xFF) + delta).roundToInt().coerceIn(0, 255)
+                    val bb = ((c and 0xFF) + delta).roundToInt().coerceIn(0, 255)
+                    out[gi] = (c and 0xFF000000.toInt()) or (rr shl 16) or (gg shl 8) or bb
+                }
             }
         }
         return out
+    }
+
+    private fun smooth01(t: Float): Float { val x = t.coerceIn(0f, 1f); return x * x * (3f - 2f * x) }
+
+    /** Average along a [len]-pixel line in direction ([ux], [uy]) centred on each pixel (motion PSF). */
+    private fun lineBlur(src: FloatArray, dst: FloatArray, w: Int, h: Int, len: Int, ux: Float, uy: Float) {
+        val half = (len - 1) / 2f
+        val steps = len
+        val ox = IntArray(steps); val oy = IntArray(steps)
+        for (k in 0 until steps) {
+            val t = k - half
+            ox[k] = (t * ux).roundToInt(); oy[k] = (t * uy).roundToInt()
+        }
+        for (yy in 0 until h) {
+            for (x in 0 until w) {
+                var s = 0f
+                for (k in 0 until steps) {
+                    val sx = (x + ox[k]).coerceIn(0, w - 1)
+                    val sy = (yy + oy[k]).coerceIn(0, h - 1)
+                    s += src[sy * w + sx]
+                }
+                dst[yy * w + x] = s / steps
+            }
+        }
     }
 
     private fun highPass(src: IntArray, w: Int, h: Int, radius: Float, ctx: Ctx): IntArray {

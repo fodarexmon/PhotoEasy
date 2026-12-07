@@ -147,6 +147,9 @@ data class EditorUiState(
     /** Quick Selection has its own tolerance / edge settings (not shared with the magic wand). */
     val quickSelectionTolerance: Int = 35,
     val quickSelectionEdgeSensitivity: Int = 60,
+    /** Quick Selection brush hardness and spacing (%), as in Photoshop. */
+    val quickSelectionHardness: Int = 60,
+    val quickSelectionSpacing: Int = 25,
     val isMaskEditingBlack: Boolean = true,
     val inpaintSelectionMode: InpaintSelectionMode = InpaintSelectionMode.BRUSH,
     val inpaintEngineMode: InpaintEngineMode = InpaintEngineMode.SMART,
@@ -3565,6 +3568,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setWandOptions(options: com.example.engine.WandOptions) {
+        val old = _uiState.value.wandOptions
+        if (old.photoshopTolerance != options.photoshopTolerance) {
+            // Same strength in the other scale: Photoshop's default 32 <-> about 30 here.
+            val t = _uiState.value.magicWandTolerance
+            val nt = if (options.photoshopTolerance) (t * 32f / 30f).roundToInt().coerceIn(0, 255) else (t * 30f / 32f).roundToInt().coerceIn(1, 100)
+            _uiState.value = _uiState.value.copy(magicWandTolerance = nt)
+        }
         _uiState.value = _uiState.value.copy(wandOptions = options)
     }
 
@@ -3607,6 +3617,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.value = _uiState.value.copy(quickSelectionTolerance = value.coerceIn(5, 100))
     }
 
+    fun setQuickSelectionBrush(hardness: Int, spacing: Int) {
+        _uiState.value = _uiState.value.copy(quickSelectionHardness = hardness.coerceIn(10, 100), quickSelectionSpacing = spacing.coerceIn(1, 100))
+    }
+
     fun setQuickSelectionEdgeSensitivity(value: Int) {
         _uiState.value = _uiState.value.copy(quickSelectionEdgeSensitivity = value.coerceIn(0, 100))
     }
@@ -3614,7 +3628,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private fun quickSelectOptions() = com.example.engine.QuickSelectOptions(
         tolerance = _uiState.value.quickSelectionTolerance,
         edgeSensitivity = _uiState.value.quickSelectionEdgeSensitivity,
-        autoEnhance = _uiState.value.isQuickSelectionAutoEnhance
+        autoEnhance = _uiState.value.isQuickSelectionAutoEnhance,
+        hardness = _uiState.value.quickSelectionHardness,
+        spacing = _uiState.value.quickSelectionSpacing
     )
 
     // Transient sessions: an editable shape, a live modifier slider and a live magic-wand drag all
@@ -3651,7 +3667,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
      * document space at up to 2560 px, sharper than the 2048 px editing proxy.
      */
     private suspend fun wandSourceFor(proj: Project, layer: Layer?): com.example.engine.WandSource {
+        val rgb = _uiState.value.wandOptions.photoshopTolerance
         val key = buildString {
+            append(if (rgb) "rgb:" else "lab:")
             append(proj.id).append(':').append(proj.width).append('x').append(proj.height).append(':')
             if (layer != null) append("L:").append(wandLayerKey(layer))
             else proj.layers.forEach { append("A:").append(wandLayerKey(it)).append(';') }
@@ -3663,16 +3681,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         suspend fun build(maxDim: Int): com.example.engine.WandSource {
             val bmp = renderDocumentSamplingImage(proj, layer, maxDim)
             try {
-                return com.example.engine.MagicWandEngine.buildSource(bmp, proj.width, proj.height, isCancelled)
+                return com.example.engine.MagicWandEngine.buildSource(bmp, proj.width, proj.height, isCancelled, rgb)
             } finally {
                 if (!bmp.isRecycled) bmp.recycle()
             }
         }
+        // Up to 4096 px (most photos at full detail, as in Photoshop); smaller when memory is short.
+        val full = min(4096, max(proj.width, proj.height)).coerceAtLeast(1)
         val source = try {
-            build(2560)
+            build(full)
         } catch (e: OutOfMemoryError) {
             System.gc()
-            build(1280)
+            try { build(min(full, 2560)) } catch (e2: OutOfMemoryError) { System.gc(); build(min(full, 1280)) }
         }
         wandSourceCache = WandSourceEntry(key, source)
         return source
@@ -3800,7 +3820,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** Detail of the precise pass (stroke end / one-shot): the image size, up to 3072 px. */
-    private fun finalQuickDim(proj: Project): Int = min(3072, max(proj.width, proj.height)).coerceAtLeast(1)
+    private fun finalQuickDim(proj: Project): Int = min(4096, max(proj.width, proj.height)).coerceAtLeast(1)
 
     /** Builds a Quick Selection source at [maxDim]; falls back to half the size when memory is short. */
     private suspend fun buildQuickSource(proj: Project, layer: Layer?, maxDim: Int): com.example.engine.QuickSelectSource {
@@ -4241,7 +4261,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun magicWandDrag(touchX: Int, touchY: Int, tolerance: Int, phase: StrokePhase) {
         val proj = _uiState.value.currentProject ?: return
-        val tol = tolerance.coerceIn(0, 100)
+        val tol = tolerance.coerceIn(0, if (_uiState.value.wandOptions.photoshopTolerance) 255 else 100)
         if (phase == StrokePhase.START) {
             val options = _uiState.value.wandOptions
             val layer = if (options.sampleAllLayers) null else wandTargetLayer(proj, touchX, touchY)
@@ -6390,6 +6410,27 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 options = options,
                 isCancelled = { job?.isActive == false }
             )
+        }
+    }
+
+    /**
+     * Photoshop's Select › Similar ([contiguous] = false) / Select › Grow ([contiguous] = true):
+     * adds pixels whose colour is within the wand tolerance of the selected colours.
+     */
+    fun extendSelectionByColour(contiguous: Boolean) {
+        val proj = _uiState.value.currentProject ?: return
+        val sel = _uiState.value.selectionMask ?: return
+        if (!SelectionEngine.hasSelection(sel)) {
+            _uiState.value = _uiState.value.copy(statusMessage = tr(R.string.status_no_selection_for_similar))
+            return
+        }
+        val tolerance = _uiState.value.magicWandTolerance
+        val options = _uiState.value.wandOptions
+        val layer = if (options.sampleAllLayers) null else proj.layers.getOrNull(_uiState.value.selectedLayerIndex)?.takeIf { it.type == LayerType.IMAGE }
+        mutateSelectionAsync(R.string.status_selecting_area, R.string.status_selection_failed) { mask ->
+            val source = wandSourceFor(proj, layer)
+            val job = currentCoroutineContext()[Job]
+            com.example.engine.MagicWandEngine.extendByColour(source, mask, tolerance, contiguous, options, isCancelled = { job?.isActive == false })
         }
     }
 

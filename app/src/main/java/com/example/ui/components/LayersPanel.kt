@@ -327,6 +327,9 @@ fun LayersPanel(
                     ) {
                         Text(stringResource(selectedLayer.blendMode.resId), fontSize = 11.sp, maxLines = 1)
                     }
+                    // The menu is drawn under the navigation bar: room at its end so the last modes
+                    // (Colour, Luminosity) scroll above it.
+                    val navBar = rememberNavBarHeight()
                     DropdownMenu(
                         expanded = showBlendMenu,
                         onDismissRequest = { showBlendMenu = false; if (onBlendModePreview != null) onBlendModeCommit?.invoke() }
@@ -356,6 +359,7 @@ fun LayersPanel(
                                 }
                             )
                         }
+                        Spacer(Modifier.height(navBar + 8.dp))
                     }
                 }
             }

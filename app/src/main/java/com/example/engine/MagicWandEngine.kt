@@ -16,7 +16,7 @@ import kotlin.math.sqrt
 
 /** User options of the magic wand. */
 data class WandOptions(
-    /** Side of the square sampled around the tap and averaged (1 = single pixel, 3, 5). */
+    /** Side of the square sampled around the tap and averaged, in image pixels (1, 3, 5, 11, 31, 51, 101). */
     val sampleSize: Int = 3,
     /** Sample the whole visible image instead of only the layer under the finger. */
     val sampleAllLayers: Boolean = false,
@@ -25,7 +25,12 @@ data class WandOptions(
     /** Fill small holes and drop small specks caused by noise / JPEG artefacts. */
     val cleanNoise: Boolean = true,
     /** Soft, anti-aliased edge graded by colour distance (off = hard edge). */
-    val softEdges: Boolean = true
+    val softEdges: Boolean = true,
+    /**
+     * Photoshop's tolerance: 0..255 levels, a pixel matches when each of R, G and B is within it
+     * (instead of the perceptual 1..100 Lab distance).
+     */
+    val photoshopTolerance: Boolean = false
 )
 
 /**
@@ -39,8 +44,13 @@ class WandSource internal constructor(
     /** Source pixels per document pixel. */
     val docScaleX: Float,
     val docScaleY: Float,
-    /** Per pixel: alpha << 24 | round(L* x 2.55) << 16 | (a* + 128) << 8 | (b* + 128). */
-    internal val lab: IntArray
+    /**
+     * Per pixel: alpha << 24 | round(L* x 2.55) << 16 | (a* + 128) << 8 | (b* + 128); with
+     * [rgb], the plain ARGB colour instead.
+     */
+    internal val lab: IntArray,
+    /** Holds RGB (Photoshop tolerance) instead of Lab. */
+    val rgb: Boolean = false
 )
 
 object MagicWandEngine {
@@ -82,7 +92,7 @@ object MagicWandEngine {
      * Converts a document-space render of the image ([bitmap], any size with the document's
      * aspect ratio) into a [WandSource].
      */
-    fun buildSource(bitmap: Bitmap, docWidth: Int, docHeight: Int, isCancelled: (() -> Boolean)? = null): WandSource {
+    fun buildSource(bitmap: Bitmap, docWidth: Int, docHeight: Int, isCancelled: (() -> Boolean)? = null, rgb: Boolean = false): WandSource {
         val w = bitmap.width
         val h = bitmap.height
         val px = IntArray(w * h)
@@ -90,14 +100,183 @@ object MagicWandEngine {
         for (y in 0 until h) {
             if (isCancelled?.invoke() == true) throw CancellationException("wand source cancelled")
             val row = y * w
-            for (x in 0 until w) px[row + x] = packLab(px[row + x])
+            if (!rgb) for (x in 0 until w) px[row + x] = packLab(px[row + x])
         }
         return WandSource(
             w, h,
             w.toFloat() / docWidth.coerceAtLeast(1).toFloat(),
             h.toFloat() / docHeight.coerceAtLeast(1).toFloat(),
-            px
+            px, rgb
         )
+    }
+
+    /** Half side of the sample square in source pixels ([WandOptions.sampleSize] is in image pixels). */
+    private fun sampleRadius(source: WandSource, options: WandOptions): Int {
+        val half = options.sampleSize.coerceIn(1, 101) / 2
+        return (half * (source.docScaleX + source.docScaleY) / 2f).roundToInt().coerceAtLeast(if (half > 0) 1 else 0)
+    }
+
+    /**
+     * Photoshop's Select › Similar ([contiguous] = false) and Select › Grow ([contiguous] = true):
+     * pixels within [tolerance] (the wand's, in the wand's colour space) of the colours already
+     * selected in [docMask], anywhere in the image or touching the selection, are added.
+     * Returns false when nothing is selected.
+     */
+    fun extendByColour(
+        source: WandSource,
+        docMask: Bitmap,
+        tolerance: Int,
+        contiguous: Boolean,
+        options: WandOptions = WandOptions(),
+        isCancelled: (() -> Boolean)? = null
+    ): Boolean {
+        val w = source.width; val h = source.height
+        val total = w * h
+        if (total == 0) return false
+        // The selection at source resolution.
+        val sel = Bitmap.createScaledBitmap(docMask, w, h, true)
+        val selBytes = ByteArray(total)
+        try {
+            val row = IntArray(w)
+            val argb = sel.copy(Bitmap.Config.ARGB_8888, false)
+            try {
+                for (y in 0 until h) {
+                    argb.getPixels(row, 0, w, 0, y, w, 1)
+                    for (x in 0 until w) selBytes[y * w + x] = (row[x] ushr 24).toByte()
+                }
+            } finally { argb.recycle() }
+        } finally { if (sel !== docMask) sel.recycle() }
+        val lab = source.lab
+        val rgb = source.rgb
+        // The selected colours, as up to 12 clusters (a sample of at most 20 000 pixels).
+        var count = 0
+        for (i in 0 until total) if ((selBytes[i].toInt() and 0xFF) >= 128 && (lab[i] ushr 24) >= ALPHA_MIN) count++
+        if (count == 0) return false
+        val step = max(1, count / 20000)
+        val samples = IntArray(minOf(count, 20000) + 1)
+        var k = 0; var seen = 0
+        for (i in 0 until total) {
+            if ((selBytes[i].toInt() and 0xFF) < 128 || (lab[i] ushr 24) < ALPHA_MIN) continue
+            if (seen++ % step == 0 && k < samples.size) samples[k++] = lab[i]
+        }
+        val tDelta = if (rgb) tolerance.coerceIn(0, 255).toFloat() else toleranceToDeltaE(tolerance)
+        // Clusters are compared in the same space as the wand: centres in packed units.
+        val centres = clusters(samples, k, 12)
+        fun near(p: Int): Boolean {
+            val c0 = ((p shr 16) and 0xFF).toFloat(); val c1 = ((p shr 8) and 0xFF).toFloat(); val c2 = (p and 0xFF).toFloat()
+            var j = 0
+            while (j < centres.size) {
+                val d0 = c0 - centres[j]; val d1 = c1 - centres[j + 1]; val d2 = c2 - centres[j + 2]
+                val ok = if (rgb) max(kotlin.math.abs(d0), max(kotlin.math.abs(d1), kotlin.math.abs(d2))) <= tDelta + centres[j + 3]
+                    else sqrt(d0 * d0 * L_INV_SQ + d1 * d1 + d2 * d2) <= tDelta + centres[j + 3]
+                if (ok) return true
+                j += 4
+            }
+            return false
+        }
+        val out = ByteArray(total)
+        for (i in 0 until total) if ((selBytes[i].toInt() and 0xFF) >= 128) out[i] = selBytes[i]
+        if (!contiguous) {
+            for (i in 0 until total) {
+                if ((i and 0xFFFF) == 0 && isCancelled?.invoke() == true) throw CancellationException("similar cancelled")
+                if (out[i].toInt() == 0 && (lab[i] ushr 24) >= ALPHA_MIN && near(lab[i])) out[i] = 0xFF.toByte()
+            }
+        } else {
+            // Grow: flood from the selection through matching pixels.
+            var stack = IntArray(4096); var sp = 0
+            for (i in 0 until total) if (out[i].toInt() != 0) {
+                if (sp == stack.size) stack = stack.copyOf(sp * 2)
+                stack[sp++] = i
+            }
+            var iter = 0
+            while (sp > 0) {
+                if ((++iter and 0xFFFF) == 0 && isCancelled?.invoke() == true) throw CancellationException("grow cancelled")
+                val p = stack[--sp]
+                val x = p % w
+                for (d in 0 until 4) {
+                    val q = when (d) {
+                        0 -> if (x > 0) p - 1 else -1
+                        1 -> if (x < w - 1) p + 1 else -1
+                        2 -> if (p >= w) p - w else -1
+                        else -> if (p + w < total) p + w else -1
+                    }
+                    if (q < 0 || out[q].toInt() != 0 || (lab[q] ushr 24) < ALPHA_MIN || !near(lab[q])) continue
+                    out[q] = 0xFF.toByte()
+                    if (sp == stack.size) stack = stack.copyOf(sp * 2)
+                    stack[sp++] = q
+                }
+            }
+        }
+        if (options.cleanNoise) {
+            val state = ByteArray(total) { if (out[it].toInt() != 0) 1 else 0 }
+            val minArea = (total * 0.00003f).toInt().coerceIn(6, 4000)
+            removeSmallComponents(state, w, h, target = 0, fill = 1, minArea = minArea, interiorOnly = true, protect = -1, checkCancel = {})
+            for (i in 0 until total) if (state[i].toInt() == 1 && out[i].toInt() == 0) out[i] = 0xFF.toByte()
+        }
+        if (options.softEdges) antiAliasBoundary(out, w, h)
+        // Into the document mask (the old selection is part of [out]).
+        val local = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8)
+        try {
+            val rb = local.rowBytes
+            val bytes = if (rb == w) out else ByteArray(rb * h).also { dst -> for (y in 0 until h) System.arraycopy(out, y * w, dst, y * rb, w) }
+            SelectionEngine.writeAlphaBytes(local, bytes)
+            val canvas = Canvas(docMask)
+            canvas.drawBitmap(local, Matrix().apply { postScale(docMask.width.toFloat() / w, docMask.height.toFloat() / h) },
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        } finally { local.recycle() }
+        return true
+    }
+
+    /**
+     * k-means of packed colours (channels as stored); returns [c0, c1, c2, spread] per centre,
+     * spread = how far the cluster's own colours reach (so a textured selection keeps its range).
+     */
+    private fun clusters(samples: IntArray, count: Int, maxK: Int): FloatArray {
+        val k = minOf(maxK, count)
+        if (k <= 0) return FloatArray(0)
+        fun ch(p: Int, c: Int) = ((p shr (16 - 8 * c)) and 0xFF).toFloat()
+        val cen = FloatArray(k * 3)
+        val best = FloatArray(count) { Float.MAX_VALUE }
+        for (c in 0..2) cen[c] = ch(samples[0], c)
+        for (ci in 1 until k) {
+            var far = 0; var farD = -1f
+            for (i in 0 until count) {
+                var d = 0f
+                for (c in 0..2) { val t = ch(samples[i], c) - cen[(ci - 1) * 3 + c]; d += t * t }
+                if (d < best[i]) best[i] = d
+                if (best[i] > farD) { farD = best[i]; far = i }
+            }
+            for (c in 0..2) cen[ci * 3 + c] = ch(samples[far], c)
+        }
+        val assign = IntArray(count)
+        repeat(6) {
+            val sum = FloatArray(k * 3); val n = IntArray(k)
+            for (i in 0 until count) {
+                var bi = 0; var bd = Float.MAX_VALUE
+                for (ci in 0 until k) {
+                    var d = 0f
+                    for (c in 0..2) { val t = ch(samples[i], c) - cen[ci * 3 + c]; d += t * t }
+                    if (d < bd) { bd = d; bi = ci }
+                }
+                assign[i] = bi; n[bi]++
+                for (c in 0..2) sum[bi * 3 + c] += ch(samples[i], c)
+            }
+            for (ci in 0 until k) if (n[ci] > 0) for (c in 0..2) cen[ci * 3 + c] = sum[ci * 3 + c] / n[ci]
+        }
+        // Spread: the 90th percentile distance of each cluster's members (limited).
+        val out = FloatArray(k * 4)
+        for (ci in 0 until k) {
+            val ds = ArrayList<Float>()
+            for (i in 0 until count) if (assign[i] == ci) {
+                var d = 0f
+                for (c in 0..2) { val t = ch(samples[i], c) - cen[ci * 3 + c]; d += t * t }
+                ds.add(sqrt(d))
+            }
+            ds.sort()
+            for (c in 0..2) out[ci * 4 + c] = cen[ci * 3 + c]
+            out[ci * 4 + 3] = if (ds.isEmpty()) 0f else ds[(ds.size * 9 / 10).coerceAtMost(ds.size - 1)].coerceAtMost(30f)
+        }
+        return out
     }
 
     /**
@@ -195,7 +374,7 @@ object MagicWandEngine {
         // block under the finger does not decide the whole selection.
         var sL = 0f; var sA = 0f; var sB = 0f
         if (!seedTransparent) {
-            val r = (options.sampleSize.coerceIn(1, 11)) / 2
+            val r = sampleRadius(source, options)
             var n = 0
             for (yy in (sy - r).coerceAtLeast(0)..(sy + r).coerceAtMost(h - 1)) {
                 for (xx in (sx - r).coerceAtLeast(0)..(sx + r).coerceAtMost(w - 1)) {
@@ -208,14 +387,17 @@ object MagicWandEngine {
             sL /= n; sA /= n; sB /= n // n >= 1: the centre pixel is opaque
         }
 
-        val selectAll = tolerance >= 100
-        val tDelta = toleranceToDeltaE(tolerance)
+        // Photoshop tolerance: 0..255 levels per channel; otherwise a perceptual Lab distance.
+        val rgb = source.rgb
+        val selectAll = if (rgb) tolerance >= 255 else tolerance >= 100
+        val tDelta = if (rgb) tolerance.coerceIn(0, 255).toFloat() else toleranceToDeltaE(tolerance)
         val tSq = tDelta * tDelta
 
         fun distSq(p: Int): Float {
             val dl = ((p shr 16) and 0xFF) - sL
             val da = ((p shr 8) and 0xFF) - sA
             val db = (p and 0xFF) - sB
+            if (rgb) { val m = max(kotlin.math.abs(dl), max(kotlin.math.abs(da), kotlin.math.abs(db))); return m * m }
             return dl * dl * L_INV_SQ + da * da + db * db
         }
 
@@ -224,7 +406,7 @@ object MagicWandEngine {
             val a = p ushr 24
             if (seedTransparent) return a < ALPHA_MIN
             if (a < ALPHA_MIN) return false
-            return selectAll || distSq(p) <= tSq
+            return selectAll || distSq(p) <= tSq + 0.25f
         }
 
         // state: 0 = out, 1 = selected core
@@ -270,7 +452,8 @@ object MagicWandEngine {
                         val dl = ((pq shr 16) and 0xFF) - ((pp shr 16) and 0xFF)
                         val da = ((pq shr 8) and 0xFF) - ((pp shr 8) and 0xFF)
                         val db = (pq and 0xFF) - (pp and 0xFF)
-                        join = dl * dl * L_INV_SQ + da * da + db * db <= stepSq
+                        join = if (rgb) max(kotlin.math.abs(dl), max(kotlin.math.abs(da), kotlin.math.abs(db))).toFloat().let { it * it } <= stepSq
+                            else dl * dl * L_INV_SQ + da * da + db * db <= stepSq
                     }
                     if (join) {
                         state[q] = 1
@@ -285,7 +468,7 @@ object MagicWandEngine {
             // start from the nearest matching pixel of the sample square instead.
             var start = if (core(seedIdx)) seedIdx else -1
             if (start < 0) {
-                val r = (options.sampleSize.coerceIn(1, 11)) / 2
+                val r = sampleRadius(source, options)
                 var best = Int.MAX_VALUE
                 for (yy in (sy - r).coerceAtLeast(0)..(sy + r).coerceAtMost(h - 1)) {
                     for (xx in (sx - r).coerceAtLeast(0)..(sx + r).coerceAtMost(w - 1)) {
