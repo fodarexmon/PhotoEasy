@@ -12,6 +12,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.IndigoLight
@@ -300,6 +301,9 @@ fun LayersPanel(
         if (actions.multiSelect) {
             MultiSelectBar(layers, actions)
         } else if (selectedLayer != null) {
+            // The layer's controls scroll on their own (the mask controls are tall), so all of
+            // them stay reachable and the layer list keeps its room below.
+            Column(Modifier.fillMaxWidth().heightIn(max = screenH * 0.45f).verticalScroll(rememberScrollState()).testTag("layer_controls_scroll")) {
             Spacer(Modifier.height(6.dp))
             Row(
                 Modifier.fillMaxWidth(),
@@ -639,6 +643,7 @@ fun LayersPanel(
                     onMaskBrushSizeChange = onMaskBrushSizeChange,
                     actions = actions
                 )
+            }
             }
         }
 
