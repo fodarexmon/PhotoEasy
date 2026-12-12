@@ -1462,4 +1462,13 @@
     <string name="sharpen_shadows_width">Shadows: tonal width</string>
     <string name="sharpen_highlights_fade">Highlights: fade</string>
     <string name="sharpen_highlights_width">Highlights: tonal width</string>
+    <string name="denoise_luminance_group">Luminance</string>
+    <string name="denoise_color_group">Color</string>
+    <string name="denoise_contrast">Contrast</string>
+    <string name="denoise_color_detail">Color Detail</string>
+    <string name="denoise_smoothness">Smoothness</string>
+    <string name="denoise_more">More</string>
+    <string name="denoise_sharpen">Sharpen details</string>
+    <string name="denoise_blue">Blue channel (extra)</string>
+    <string name="denoise_jpeg">Remove JPEG artifacts</string>
 </resources>
