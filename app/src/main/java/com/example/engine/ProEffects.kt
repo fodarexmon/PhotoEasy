@@ -124,8 +124,9 @@ object ProEffects {
                 DenoiseOptions(
                     luminance = p.p1, detail = p.p3, contrast = p.p4, color = p.p2, colorDetail = p.p5,
                     smoothness = p.p6, sharpen = p.p7, blue = p.angle.coerceIn(0f, 100f), jpeg = p.halo
-                )
-            ) { ctx.check() }
+                ),
+                checkCancel = { ctx.check() }
+            )
             ProFilterType.MOTION_BLUR -> motionBlur(src, w, h, p.p1, p.p2, ctx)
             ProFilterType.RADIAL_BLUR -> radialBlur(src, w, h, p.p1, p.mode, p.centerX, p.centerY, ctx)
             ProFilterType.LENS_BLUR -> lensBlur(src, w, h, p.p1, p.p2, ctx)
