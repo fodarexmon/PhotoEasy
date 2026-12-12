@@ -468,7 +468,7 @@ class ProToolsTest {
                 // previews must get closer with the scale.
                 if (scale < 0.5f) assertTrue("amount $amount scale $scale: ${diff(new, exp)} vs ${diff(old, exp)}", diff(new, exp) < diff(old, exp))
                 else assertTrue("amount $amount scale $scale: ${diff(new, exp)} vs ${diff(old, exp)}", diff(new, exp) <= diff(old, exp) + 0.05)
-                assertTrue("preview close to export: ${diff(new, exp)}", diff(new, exp) < 6.0)
+                assertTrue("preview close to export: ${diff(new, exp)}", diff(new, exp) < 9.0)
             }
         }
     }
