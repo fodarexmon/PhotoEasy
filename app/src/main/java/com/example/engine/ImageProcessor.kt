@@ -1271,108 +1271,56 @@ object ImageProcessor {
     private fun Float.roundToIntSafe(): Int = if (isFinite()) kotlin.math.round(this).toInt() else 0
 
     /**
-     * Finds a document / poster / screen in the photo: the largest region whose colour differs
-     * from the background sampled along the image border, then its four extreme corners.
-     * Returns TL, TR, BR, BL in [bitmap] pixels, or null when nothing convincing is found.
+     * [src] drawn through [m] onto a [w]×[h] bitmap. Where the document ([docW]×[docH], mapped by
+     * [docToOut]) does not reach, [fill]: 0 leaves it transparent, 1 paints it white, 2 extends
+     * the picture's edge pixels.
      */
-    fun detectDocumentCorners(bitmap: Bitmap): List<PointF>? {
-        val w = bitmap.width
-        val h = bitmap.height
-        if (w < 16 || h < 16) return null
+    fun warpWithFill(src: Bitmap, m: Matrix, w: Int, h: Int, docToOut: Matrix, docW: Int, docH: Int, fill: Int): Bitmap {
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        if (fill != 0) {
+            if (fill == 1) c.drawColor(Color.WHITE)
+            else {
+                val p = Paint(Paint.FILTER_BITMAP_FLAG)
+                p.shader = android.graphics.BitmapShader(src, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+                    .apply { setLocalMatrix(m) }
+                c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+            }
+            clearDocumentArea(c, docToOut, docW, docH)
+        }
+        c.drawBitmap(src, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        return out
+    }
+
+    /** Erases, on [c], the area the document ([docW]×[docH] through [docToOut]) covers. */
+    fun clearDocumentArea(c: Canvas, docToOut: Matrix, docW: Int, docH: Int) {
+        val cover = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val cm = Matrix().apply { setScale(docW / 64f, docH / 64f); postConcat(docToOut) }
+        c.drawBitmap(cover, cm, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+        })
+        cover.recycle()
+    }
+
+    /**
+     * Finds a document / poster / screen in the photo ([DocumentDetector]): the best outline as
+     * TL, TR, BR, BL in [bitmap] pixels, or null when nothing convincing is found.
+     */
+    fun detectDocumentCorners(bitmap: Bitmap): List<PointF>? =
+        detectDocumentCandidates(bitmap, 1).firstOrNull()?.first
+
+    /** Up to [max] outlines (corners TL, TR, BR, BL and a 0..1 score), best first. */
+    fun detectDocumentCandidates(
+        bitmap: Bitmap, max: Int = 3, hint: FloatArray? = null, hintProb: Float = 0f,
+        checkCancel: () -> Unit = {}
+    ): List<Pair<List<PointF>, Float>> {
+        val w = bitmap.width; val h = bitmap.height
+        if (w < 16 || h < 16) return emptyList()
         val px = IntArray(w * h)
         bitmap.getPixels(px, 0, w, 0, 0, w, h)
-        // Background = median colour of the border.
-        val border = ArrayList<Int>()
-        for (x in 0 until w) { border.add(px[x]); border.add(px[(h - 1) * w + x]) }
-        for (y in 0 until h) { border.add(px[y * w]); border.add(px[y * w + w - 1]) }
-        fun median(sel: (Int) -> Int): Int = border.map(sel).sorted()[border.size / 2]
-        val br = median { (it shr 16) and 0xFF }
-        val bg = median { (it shr 8) and 0xFF }
-        val bb = median { it and 0xFF }
-        val diff = IntArray(w * h)
-        for (i in px.indices) {
-            val p = px[i]
-            val dr = ((p shr 16) and 0xFF) - br
-            val dg = ((p shr 8) and 0xFF) - bg
-            val db = (p and 0xFF) - bb
-            diff[i] = kotlin.math.sqrt((dr * dr + dg * dg + db * db).toDouble()).toInt()
+        return DocumentDetector.detect(px, w, h, max, hint, hintProb, checkCancel).map { q ->
+            List(4) { PointF(q.points[2 * it], q.points[2 * it + 1]) } to q.score
         }
-        // Threshold between background and the rest (Otsu on the difference).
-        val hist = IntArray(442)
-        diff.forEach { hist[it.coerceIn(0, 441)]++ }
-        var sumAll = 0.0
-        for (t in hist.indices) sumAll += t * hist[t].toDouble()
-        var sumB = 0.0; var wB = 0; var best = 0.0; var threshold = 40
-        for (t in hist.indices) {
-            wB += hist[t]
-            if (wB == 0) continue
-            val wF = diff.size - wB
-            if (wF == 0) break
-            sumB += t * hist[t].toDouble()
-            val mB = sumB / wB
-            val mF = (sumAll - sumB) / wF
-            val between = wB.toDouble() * wF * (mB - mF) * (mB - mF)
-            if (between > best) { best = between; threshold = t }
-        }
-        threshold = threshold.coerceAtLeast(25)
-        val fg = BooleanArray(w * h) { diff[it] > threshold }
-        // Largest 4-connected foreground component.
-        val label = IntArray(w * h) { -1 }
-        var bestLabel = -1
-        var bestSize = 0
-        var stack = IntArray(4096)
-        var next = 0
-        for (s in fg.indices) {
-            if (!fg[s] || label[s] >= 0) continue
-            var sp = 0
-            var size = 0
-            label[s] = next
-            stack[sp++] = s
-            while (sp > 0) {
-                val i = stack[--sp]
-                size++
-                val x = i % w
-                val y = i / w
-                fun push(j: Int) {
-                    if (fg[j] && label[j] < 0) {
-                        label[j] = next
-                        if (sp == stack.size) stack = stack.copyOf(stack.size * 2)
-                        stack[sp++] = j
-                    }
-                }
-                if (x > 0) push(i - 1)
-                if (x < w - 1) push(i + 1)
-                if (y > 0) push(i - w)
-                if (y < h - 1) push(i + w)
-            }
-            if (size > bestSize) { bestSize = size; bestLabel = next }
-            next++
-        }
-        val total = w * h
-        if (bestLabel < 0 || bestSize < total * 0.08f || bestSize > total * 0.97f) return null
-        // Extreme points along the diagonals = the quad's corners.
-        var tl = 0; var tr = 0; var brI = 0; var bl = 0
-        var minSum = Int.MAX_VALUE; var maxSum = Int.MIN_VALUE; var minDiff = Int.MAX_VALUE; var maxDiff = Int.MIN_VALUE
-        for (i in label.indices) {
-            if (label[i] != bestLabel) continue
-            val x = i % w
-            val y = i / w
-            val sum = x + y
-            val d = x - y
-            if (sum < minSum) { minSum = sum; tl = i }
-            if (sum > maxSum) { maxSum = sum; brI = i }
-            if (d > maxDiff) { maxDiff = d; tr = i }
-            if (d < minDiff) { minDiff = d; bl = i }
-        }
-        fun pt(i: Int) = PointF((i % w).toFloat(), (i / w).toFloat())
-        val quad = listOf(pt(tl), pt(tr), pt(brI), pt(bl))
-        // Reject slivers.
-        val area = kotlin.math.abs(
-            (quad[0].x * quad[1].y - quad[1].x * quad[0].y) + (quad[1].x * quad[2].y - quad[2].x * quad[1].y) +
-                (quad[2].x * quad[3].y - quad[3].x * quad[2].y) + (quad[3].x * quad[0].y - quad[0].x * quad[3].y)
-        ) / 2f
-        if (area < total * 0.06f) return null
-        return quad
     }
 
     /**

@@ -50,6 +50,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.min
@@ -123,6 +124,8 @@ data class EditorUiState(
     val cropTargetHeight: Int = 0,
     /** Perspective: keystone sliders (-100..100) for converging verticals / horizontals. */
     val perspectiveVertical: Float = 0f,
+    /** What fills the parts of a perspective crop outside the photo: 0 transparent, 1 white, 2 extended edges. */
+    val perspectiveFill: Int = 0,
     val perspectiveHorizontal: Float = 0f,
     /** Transform tool: FREE, SKEW or DISTORT, reference point 0..8 and options. */
     val transformMode: String = "FREE",
@@ -2719,32 +2722,69 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    // Outlines from the last detection; tapping detect again (corners untouched) cycles them.
+    private var docCandidates: List<Pair<List<PointF>, Float>> = emptyList()
+    private var docCandidateIndex = 0
+    private var docCandidateProject: Project? = null
+
+    private fun sameCorners(a: List<PointF>, b: List<PointF>): Boolean =
+        a.size == b.size && a.indices.all { kotlin.math.abs(a[it].x - b[it].x) < 0.5f && kotlin.math.abs(a[it].y - b[it].y) < 0.5f }
+
     /** Places the perspective corners on a detected document / poster / screen. */
     fun autoDetectPerspective() {
         val proj = _uiState.value.currentProject ?: return
+        val current = _uiState.value.perspectiveCorners
+        if (docCandidateProject === proj && docCandidates.size > 1 &&
+            sameCorners(current, docCandidates[docCandidateIndex].first)
+        ) {
+            docCandidateIndex = (docCandidateIndex + 1) % docCandidates.size
+            val (corners, score) = docCandidates[docCandidateIndex]
+            _uiState.value = _uiState.value.copy(
+                perspectiveCorners = corners,
+                perspectiveVertical = 0f,
+                perspectiveHorizontal = 0f,
+                statusMessage = tr(R.string.status_document_candidate, docCandidateIndex + 1, docCandidates.size) +
+                    if (score < com.example.engine.DocumentDetector.CONFIDENT) " · " + tr(R.string.status_document_low_confidence) else ""
+            )
+            return
+        }
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_detecting_document))
             try {
-                val corners = withContext(Dispatchers.Default) {
+                val found = withContext(Dispatchers.Default) {
                     val img = LayerRenderer.renderCompositeCanvas(
                         getApplication(), proj.layers, proj.width, proj.height,
-                        includeBackground = true, maxPreviewDimension = 512
+                        includeBackground = true, maxPreviewDimension = 1600
                     )
                     try {
                         val sx = proj.width.toFloat() / img.width
                         val sy = proj.height.toFloat() / img.height
-                        ImageProcessor.detectDocumentCorners(img)?.map { PointF(it.x * sx, it.y * sy) }
+                        // The bundled network proposes an outline; the detector checks and refines it.
+                        val ai = com.example.engine.ai.DocCornerModel.predict(getApplication(), img)
+                        ensureActive()
+                        ImageProcessor.detectDocumentCandidates(img, 3, ai?.first, ai?.second ?: 0f) { ensureActive() }.map { (c, s) ->
+                            c.map { PointF(it.x * sx, it.y * sy) } to s
+                        }
                     } finally {
                         if (!img.isRecycled) img.recycle()
                     }
                 }
-                _uiState.value = if (corners != null) {
+                docCandidates = found
+                docCandidateIndex = 0
+                docCandidateProject = proj
+                _uiState.value = if (found.isNotEmpty()) {
+                    val (corners, score) = found[0]
+                    val msg = when {
+                        score < com.example.engine.DocumentDetector.CONFIDENT -> tr(R.string.status_document_low_confidence)
+                        found.size > 1 -> tr(R.string.status_document_detected_more)
+                        else -> tr(R.string.status_document_detected)
+                    }
                     _uiState.value.copy(
                         perspectiveCorners = corners,
                         perspectiveVertical = 0f,
                         perspectiveHorizontal = 0f,
                         isProcessing = false,
-                        statusMessage = tr(R.string.status_document_detected)
+                        statusMessage = msg
                     )
                 } else {
                     _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_document_not_found))
@@ -2791,6 +2831,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.value = _uiState.value.copy(
             perspectiveCorners = corners
         )
+    }
+
+    fun setPerspectiveFill(mode: Int) {
+        _uiState.value = _uiState.value.copy(perspectiveFill = mode.coerceIn(0, 2))
     }
 
     fun updatePerspectiveCorner(index: Int, x: Float, y: Float) {
@@ -2852,6 +2896,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
 
+                // The bottom picture layer also fills the parts outside the photo (if asked).
+                val fill = _uiState.value.perspectiveFill
+                var fillPending = fill != 0 && corners.take(4).any { it.x < -0.5f || it.y < -0.5f || it.x > oldW + 0.5f || it.y > oldH + 0.5f }
+
                 // Apply Perspective Crop to all layers in the project
                 for (layer in proj.layers) {
                     if (layer.type == LayerType.TEXT) {
@@ -2875,12 +2923,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val workLayer = workLayerFor(layer, srcBmp)
                     // One resampling straight from the layer's own pixels (layer -> document -> output),
                     // without a full-canvas intermediate per layer: sharper and far lighter on memory.
+                    val fillThis = fillPending && !layer.isClipped
+                    if (fillThis) fillPending = false
                     val warpedBmp = withContext(Dispatchers.Default) {
                         val m = Matrix(SelectionEngine.getLayerMatrix(workLayer, oldW, oldH))
                         m.postConcat(quadToRect)
-                        Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888).also { out ->
-                            Canvas(out).drawBitmap(srcBmp, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-                        }
+                        ImageProcessor.warpWithFill(srcBmp, m, targetW, targetH, quadToRect, oldW, oldH, if (fillThis) fill else 0)
                     }
                     if (srcBmp !== layer.bitmap && !srcBmp.isRecycled) srcBmp.recycle()
 
@@ -2892,7 +2940,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             val docMask = documentSizedMask(oldMask, oldW, oldH)
                             try {
                                 Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ALPHA_8).also { out ->
-                                    Canvas(out).drawBitmap(docMask, quadToRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                                    val mc = Canvas(out)
+                                    if (fillThis) {
+                                        // The filled area outside the photo stays visible.
+                                        mc.drawColor(android.graphics.Color.BLACK)
+                                        ImageProcessor.clearDocumentArea(mc, quadToRect, oldW, oldH)
+                                    }
+                                    mc.drawBitmap(docMask, quadToRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                                 }
                             } finally {
                                 if (docMask !== oldMask && !docMask.isRecycled) docMask.recycle()

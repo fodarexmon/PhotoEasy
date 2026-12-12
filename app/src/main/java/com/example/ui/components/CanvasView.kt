@@ -338,11 +338,26 @@ fun CanvasView(
     val density = LocalDensity.current
     val padPx = remember(density) { with(density) { 32.dp.toPx() } }
 
+    // Perspective corners may go outside the photo: Fit leaves room for them (updated when a
+    // drag ends, so the view does not rescale under the finger).
+    var perspFitCorners by remember { mutableStateOf<List<PointF>>(emptyList()) }
+    val perspMargin = remember(isPerspectiveActive, perspFitCorners, project.width, project.height) {
+        if (!isPerspectiveActive || project.width <= 0 || project.height <= 0) 0f to 0f
+        else {
+            var mx = 0.04f; var my = 0.04f
+            for (c in perspFitCorners) {
+                mx = max(mx, max(-c.x, c.x - project.width) / project.width + 0.04f)
+                my = max(my, max(-c.y, c.y - project.height) / project.height + 0.04f)
+            }
+            mx.coerceAtMost(0.6f) to my.coerceAtMost(0.6f)
+        }
+    }
+
     // Fit scale calculations
-    val fitScale = remember(viewportWidth, viewportHeight, project.width, project.height, padPx) {
+    val fitScale = remember(viewportWidth, viewportHeight, project.width, project.height, padPx, perspMargin) {
         if (viewportWidth > 0f && viewportHeight > 0f && project.width > 0 && project.height > 0) {
-            val scaleW = (viewportWidth - padPx) / project.width.toFloat()
-            val scaleH = (viewportHeight - padPx) / project.height.toFloat()
+            val scaleW = (viewportWidth - padPx) / (project.width.toFloat() * (1f + 2f * perspMargin.first))
+            val scaleH = (viewportHeight - padPx) / (project.height.toFloat() * (1f + 2f * perspMargin.second))
             min(scaleW, scaleH).coerceAtLeast(0.01f)
         } else 1.0f
     }
@@ -455,6 +470,9 @@ fun CanvasView(
 
     var activeDraggingCorner by remember { mutableIntStateOf(-1) }
     var activePerspectiveHandle by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(perspectiveCorners, isPerspectiveActive) {
+        if (activePerspectiveHandle == -1) perspFitCorners = if (isPerspectiveActive) perspectiveCorners else emptyList()
+    }
     var perspectiveDragStartTouch by remember { mutableStateOf(Offset.Zero) }
     var perspectiveDragStartCorners by remember { mutableStateOf(listOf<PointF>()) }
 
@@ -1042,29 +1060,29 @@ fun CanvasView(
                                     val newCorners = perspectiveDragStartCorners.map { PointF(it.x, it.y) }.toMutableList()
 
                                     when (activePerspectiveHandle) {
-                                        0 -> newCorners[0] = PointF((perspectiveDragStartCorners[0].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[0].y + dyDoc).coerceIn(0f, ph))
-                                        1 -> newCorners[1] = PointF((perspectiveDragStartCorners[1].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[1].y + dyDoc).coerceIn(0f, ph))
-                                        2 -> newCorners[2] = PointF((perspectiveDragStartCorners[2].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[2].y + dyDoc).coerceIn(0f, ph))
-                                        3 -> newCorners[3] = PointF((perspectiveDragStartCorners[3].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[3].y + dyDoc).coerceIn(0f, ph))
+                                        0 -> newCorners[0] = PointF((perspectiveDragStartCorners[0].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[0].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
+                                        1 -> newCorners[1] = PointF((perspectiveDragStartCorners[1].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[1].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
+                                        2 -> newCorners[2] = PointF((perspectiveDragStartCorners[2].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[2].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
+                                        3 -> newCorners[3] = PointF((perspectiveDragStartCorners[3].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[3].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
                                         4 -> { // Top edge moves corners 0 and 1
-                                            newCorners[0] = PointF((perspectiveDragStartCorners[0].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[0].y + dyDoc).coerceIn(0f, ph))
-                                            newCorners[1] = PointF((perspectiveDragStartCorners[1].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[1].y + dyDoc).coerceIn(0f, ph))
+                                            newCorners[0] = PointF((perspectiveDragStartCorners[0].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[0].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
+                                            newCorners[1] = PointF((perspectiveDragStartCorners[1].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[1].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
                                         }
                                         5 -> { // Right edge moves corners 1 and 2
-                                            newCorners[1] = PointF((perspectiveDragStartCorners[1].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[1].y + dyDoc).coerceIn(0f, ph))
-                                            newCorners[2] = PointF((perspectiveDragStartCorners[2].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[2].y + dyDoc).coerceIn(0f, ph))
+                                            newCorners[1] = PointF((perspectiveDragStartCorners[1].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[1].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
+                                            newCorners[2] = PointF((perspectiveDragStartCorners[2].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[2].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
                                         }
                                         6 -> { // Bottom edge moves corners 3 and 2
-                                            newCorners[3] = PointF((perspectiveDragStartCorners[3].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[3].y + dyDoc).coerceIn(0f, ph))
-                                            newCorners[2] = PointF((perspectiveDragStartCorners[2].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[2].y + dyDoc).coerceIn(0f, ph))
+                                            newCorners[3] = PointF((perspectiveDragStartCorners[3].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[3].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
+                                            newCorners[2] = PointF((perspectiveDragStartCorners[2].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[2].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
                                         }
                                         7 -> { // Left edge moves corners 0 and 3
-                                            newCorners[0] = PointF((perspectiveDragStartCorners[0].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[0].y + dyDoc).coerceIn(0f, ph))
-                                            newCorners[3] = PointF((perspectiveDragStartCorners[3].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[3].y + dyDoc).coerceIn(0f, ph))
+                                            newCorners[0] = PointF((perspectiveDragStartCorners[0].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[0].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
+                                            newCorners[3] = PointF((perspectiveDragStartCorners[3].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[3].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
                                         }
                                         8 -> { // Body translates all 4 corners
                                             for (i in 0..3) {
-                                                newCorners[i] = PointF((perspectiveDragStartCorners[i].x + dxDoc).coerceIn(0f, pw), (perspectiveDragStartCorners[i].y + dyDoc).coerceIn(0f, ph))
+                                                newCorners[i] = PointF((perspectiveDragStartCorners[i].x + dxDoc).coerceIn(-pw * 0.5f, pw * 1.5f), (perspectiveDragStartCorners[i].y + dyDoc).coerceIn(-ph * 0.5f, ph * 1.5f))
                                             }
                                         }
                                     }
@@ -1084,6 +1102,7 @@ fun CanvasView(
                                 activePerspectiveHandle = -1
                                 activeDraggingCorner = -1
                                 liveTouchCursor = null
+                                perspFitCorners = latestPerspectiveCorners
                             }
                         )
                     } else if (activeTool == ActiveTool.CROP_PERSPECTIVE && !isPerspectiveActive) {

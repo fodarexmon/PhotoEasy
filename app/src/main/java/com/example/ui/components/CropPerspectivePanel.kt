@@ -76,7 +76,9 @@ fun CropPerspectivePanel(
     perspectiveVertical: Float = 0f,
     perspectiveHorizontal: Float = 0f,
     onKeystoneChange: (Float, Float) -> Unit = { _, _ -> },
-    onAutoDetectDocument: () -> Unit = {}
+    onAutoDetectDocument: () -> Unit = {},
+    perspectiveFill: Int = 0,
+    onPerspectiveFillChange: (Int) -> Unit = {}
 ) {
     val ratios = remember(originalAspectRatio) {
         listOf(
@@ -311,6 +313,27 @@ fun CropPerspectivePanel(
                 Icon(Icons.Default.DocumentScanner, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.perspective_auto_detect), fontSize = 12.sp)
+            }
+
+            // Corners outside the photo: what fills the missing parts.
+            val outside = perspectiveCorners.take(4).any { it.x < -0.5f || it.y < -0.5f || it.x > projectWidth + 0.5f || it.y > projectHeight + 0.5f }
+            if (outside) {
+                Text(stringResource(R.string.perspective_fill_title), color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val modes = listOf(
+                        0 to R.string.perspective_fill_transparent,
+                        1 to R.string.perspective_fill_white,
+                        2 to R.string.perspective_fill_edges
+                    )
+                    items(modes, key = { it.first }) { (mode, label) ->
+                        FilterChip(
+                            selected = perspectiveFill == mode,
+                            onClick = { onPerspectiveFillChange(mode) },
+                            label = { Text(stringResource(label), fontSize = 12.sp) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("chip_perspective_fill_$mode")
+                        )
+                    }
+                }
             }
 
             // Keystone: straighten converging verticals / horizontals (buildings).
