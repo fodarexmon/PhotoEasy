@@ -1310,12 +1310,15 @@ object ImageProcessor {
         detectDocumentCandidates(bitmap, 1).firstOrNull()?.first
 
     /** Up to [max] outlines (corners TL, TR, BR, BL and a 0..1 score), best first. */
-    fun detectDocumentCandidates(bitmap: Bitmap, max: Int = 3, checkCancel: () -> Unit = {}): List<Pair<List<PointF>, Float>> {
+    fun detectDocumentCandidates(
+        bitmap: Bitmap, max: Int = 3, hint: FloatArray? = null, hintProb: Float = 0f,
+        checkCancel: () -> Unit = {}
+    ): List<Pair<List<PointF>, Float>> {
         val w = bitmap.width; val h = bitmap.height
         if (w < 16 || h < 16) return emptyList()
         val px = IntArray(w * h)
         bitmap.getPixels(px, 0, w, 0, 0, w, h)
-        return DocumentDetector.detect(px, w, h, max, checkCancel).map { q ->
+        return DocumentDetector.detect(px, w, h, max, hint, hintProb, checkCancel).map { q ->
             List(4) { PointF(q.points[2 * it], q.points[2 * it + 1]) } to q.score
         }
     }

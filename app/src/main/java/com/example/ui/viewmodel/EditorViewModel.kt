@@ -2759,7 +2759,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     try {
                         val sx = proj.width.toFloat() / img.width
                         val sy = proj.height.toFloat() / img.height
-                        ImageProcessor.detectDocumentCandidates(img, 3) { ensureActive() }.map { (c, s) ->
+                        // The bundled network proposes an outline; the detector checks and refines it.
+                        val ai = com.example.engine.ai.DocCornerModel.predict(getApplication(), img)
+                        ensureActive()
+                        ImageProcessor.detectDocumentCandidates(img, 3, ai?.first, ai?.second ?: 0f) { ensureActive() }.map { (c, s) ->
                             c.map { PointF(it.x * sx, it.y * sy) } to s
                         }
                     } finally {

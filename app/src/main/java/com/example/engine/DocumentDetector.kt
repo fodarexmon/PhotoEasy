@@ -49,9 +49,14 @@ object DocumentDetector {
 
     /**
      * Up to [maxCandidates] distinct outlines in [px] ([w]×[h] ARGB), best first; empty when
-     * nothing convincing is found.
+     * nothing convincing is found. [hint]: corners proposed by the neural network (in [px]
+     * pixels) with its page probability [hintProb]; scored like every other candidate.
      */
-    fun detect(px: IntArray, w: Int, h: Int, maxCandidates: Int = 3, checkCancel: () -> Unit = {}): List<DocumentQuad> {
+    fun detect(
+        px: IntArray, w: Int, h: Int, maxCandidates: Int = 3,
+        hint: FloatArray? = null, hintProb: Float = 0f,
+        checkCancel: () -> Unit = {}
+    ): List<DocumentQuad> {
         if (w < 16 || h < 16 || px.size < w * h) return emptyList()
         val f = max(1, ceil(max(w, h) / WORK.toDouble()).toInt())
         val work = prepare(px, w, h, f)
@@ -90,6 +95,15 @@ object DocumentDetector {
         }
         // The largest region whose colour differs from the border, as one more candidate.
         regionQuad(work)?.let { c -> val s = scoreQuad(work, c); if (s >= MIN_SCORE) quads.add(c to s) }
+        // The network's outline: a small preference when its edges check out; when they are too
+        // faint to measure, still offered (as unsure) if the network is sure and the shape is sane.
+        if (hint != null && hint.size >= 8 && hint.all { it.isFinite() }) {
+            val c = order(FloatArray(8) { k -> (hint[k] + 0.5f) / f - 0.5f })
+            var s = scoreQuad(work, c)
+            if (s > 0f) s = min(1f, s + 0.06f * hintProb.coerceIn(0f, 1f))
+            else if (hintProb >= 0.9f && shapeOk(work, c)) s = 0.4f
+            if (s >= MIN_SCORE) quads.add(c to s)
+        }
         checkCancel()
         quads.sortByDescending { it.second }
         val diag = hypot(work.w.toDouble(), work.h.toDouble()).toFloat()
@@ -379,25 +393,33 @@ object DocumentDetector {
         return a[yi * w + xi]
     }
 
-    /** 0..1: edge support along the sides, contrast across them, shape and size. 0 = rejected. */
-    private fun scoreQuad(wk: Work, c: FloatArray): Float {
+    /** Within reach of the photo, convex, a sensible size, no extreme angles. */
+    private fun shapeOk(wk: Work, c: FloatArray): Boolean {
         val w = wk.w; val h = wk.h
         for (k in 0..3) {
             val x = c[2 * k]; val y = c[2 * k + 1]
-            if (!x.isFinite() || !y.isFinite()) return 0f
-            if (x < -0.35f * w || x > 1.35f * w || y < -0.35f * h || y > 1.35f * h) return 0f
+            if (!x.isFinite() || !y.isFinite()) return false
+            if (x < -0.35f * w || x > 1.35f * w || y < -0.35f * h || y > 1.35f * h) return false
         }
-        if (!isConvex(c)) return 0f
+        if (!isConvex(c)) return false
         val area = polyArea(c) / (w.toFloat() * h)
-        if (area < 0.06f || area > 1.05f) return 0f
+        if (area < 0.06f || area > 1.05f) return false
         // Interior angles between 35° and 145°.
         for (k in 0..3) {
             val p = (k + 3) % 4; val n = (k + 1) % 4
             val ax = c[2 * p] - c[2 * k]; val ay = c[2 * p + 1] - c[2 * k + 1]
             val bx = c[2 * n] - c[2 * k]; val by = c[2 * n + 1] - c[2 * k + 1]
             val cosA = (ax * bx + ay * by) / (hypot(ax, ay) * hypot(bx, by)).coerceAtLeast(1e-3f)
-            if (abs(cosA) > 0.82f) return 0f
+            if (abs(cosA) > 0.82f) return false
         }
+        return true
+    }
+
+    /** 0..1: edge support along the sides, contrast across them, shape and size. 0 = rejected. */
+    private fun scoreQuad(wk: Work, c: FloatArray): Float {
+        val w = wk.w; val h = wk.h
+        if (!shapeOk(wk, c)) return 0f
+        val area = polyArea(c) / (w.toFloat() * h)
         val cx = (c[0] + c[2] + c[4] + c[6]) / 4f; val cy = (c[1] + c[3] + c[5] + c[7]) / 4f
         var covSum = 0f; var lenSum = 0f; var conSum = 0f; var conN = 0; var worstReal = 1f
         var realSides = 0

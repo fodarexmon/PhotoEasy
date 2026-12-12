@@ -648,6 +648,27 @@ class ProToolsTest {
     }
 
     @Test
+    fun `document detection checks the network's outline`() {
+        val w = 800; val h = 600
+        val q = floatArrayOf(200f, 125f, 625f, 150f, 600f, 500f, 175f, 475f)
+        val img = docScene(w, h, q, wood, Color.rgb(245, 245, 240))
+        // A confident but wrong outline loses to the real page.
+        val wrong = floatArrayOf(20f, 20f, 300f, 30f, 290f, 250f, 30f, 240f)
+        val r1 = com.example.engine.DocumentDetector.detect(img, w, h, hint = wrong, hintProb = 0.99f)
+        assertTrue("real page first", r1.isNotEmpty() && docError(r1[0].points, q) < 2.5f)
+        // A slightly-off outline is refined onto the page.
+        val near = floatArrayOf(206f, 119f, 619f, 156f, 594f, 506f, 181f, 469f)
+        val r2 = com.example.engine.DocumentDetector.detect(img, w, h, hint = near, hintProb = 0.99f)
+        assertTrue("refined", r2.isNotEmpty() && docError(r2[0].points, q) < 2.5f)
+        // No visible edges: offered only as an unsure suggestion.
+        val flat = IntArray(w * h) { Color.rgb(128, 128, 128) }
+        val r3 = com.example.engine.DocumentDetector.detect(flat, w, h, hint = near, hintProb = 0.95f)
+        assertTrue("offered", r3.isNotEmpty())
+        assertFalse("but unsure", r3[0].isConfident)
+        assertTrue("unsure network ignored", com.example.engine.DocumentDetector.detect(flat, w, h, hint = near, hintProb = 0.5f).isEmpty())
+    }
+
+    @Test
     fun `perspective crop fills the parts outside the photo`() {
         val src = solid(100, 100, Color.RED)
         // The chosen quad reaches 50 px left of the photo: output 150×100.
