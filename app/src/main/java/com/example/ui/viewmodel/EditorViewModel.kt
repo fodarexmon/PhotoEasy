@@ -124,6 +124,8 @@ data class EditorUiState(
     val cropTargetHeight: Int = 0,
     /** Perspective: keystone sliders (-100..100) for converging verticals / horizontals. */
     val perspectiveVertical: Float = 0f,
+    /** What fills the parts of a perspective crop outside the photo: 0 transparent, 1 white, 2 extended edges. */
+    val perspectiveFill: Int = 0,
     val perspectiveHorizontal: Float = 0f,
     /** Transform tool: FREE, SKEW or DISTORT, reference point 0..8 and options. */
     val transformMode: String = "FREE",
@@ -2758,7 +2760,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         val sx = proj.width.toFloat() / img.width
                         val sy = proj.height.toFloat() / img.height
                         ImageProcessor.detectDocumentCandidates(img, 3) { ensureActive() }.map { (c, s) ->
-                            c.map { PointF((it.x * sx).coerceIn(0f, proj.width.toFloat()), (it.y * sy).coerceIn(0f, proj.height.toFloat())) } to s
+                            c.map { PointF(it.x * sx, it.y * sy) } to s
                         }
                     } finally {
                         if (!img.isRecycled) img.recycle()
@@ -2828,6 +2830,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun setPerspectiveFill(mode: Int) {
+        _uiState.value = _uiState.value.copy(perspectiveFill = mode.coerceIn(0, 2))
+    }
+
     fun updatePerspectiveCorner(index: Int, x: Float, y: Float) {
         val corners = _uiState.value.perspectiveCorners.toMutableList()
         if (index in corners.indices) {
@@ -2887,6 +2893,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
 
+                // The bottom picture layer also fills the parts outside the photo (if asked).
+                val fill = _uiState.value.perspectiveFill
+                var fillPending = fill != 0 && corners.take(4).any { it.x < -0.5f || it.y < -0.5f || it.x > oldW + 0.5f || it.y > oldH + 0.5f }
+
                 // Apply Perspective Crop to all layers in the project
                 for (layer in proj.layers) {
                     if (layer.type == LayerType.TEXT) {
@@ -2910,12 +2920,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     val workLayer = workLayerFor(layer, srcBmp)
                     // One resampling straight from the layer's own pixels (layer -> document -> output),
                     // without a full-canvas intermediate per layer: sharper and far lighter on memory.
+                    val fillThis = fillPending && !layer.isClipped
+                    if (fillThis) fillPending = false
                     val warpedBmp = withContext(Dispatchers.Default) {
                         val m = Matrix(SelectionEngine.getLayerMatrix(workLayer, oldW, oldH))
                         m.postConcat(quadToRect)
-                        Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888).also { out ->
-                            Canvas(out).drawBitmap(srcBmp, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-                        }
+                        ImageProcessor.warpWithFill(srcBmp, m, targetW, targetH, quadToRect, oldW, oldH, if (fillThis) fill else 0)
                     }
                     if (srcBmp !== layer.bitmap && !srcBmp.isRecycled) srcBmp.recycle()
 
@@ -2927,7 +2937,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                             val docMask = documentSizedMask(oldMask, oldW, oldH)
                             try {
                                 Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ALPHA_8).also { out ->
-                                    Canvas(out).drawBitmap(docMask, quadToRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                                    val mc = Canvas(out)
+                                    if (fillThis) {
+                                        // The filled area outside the photo stays visible.
+                                        mc.drawColor(android.graphics.Color.BLACK)
+                                        ImageProcessor.clearDocumentArea(mc, quadToRect, oldW, oldH)
+                                    }
+                                    mc.drawBitmap(docMask, quadToRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                                 }
                             } finally {
                                 if (docMask !== oldMask && !docMask.isRecycled) docMask.recycle()

@@ -1095,7 +1095,9 @@ fun EditorScreen(
                             perspectiveVertical = perspectiveVertical,
                             perspectiveHorizontal = perspectiveHorizontal,
                             onKeystoneChange = onKeystoneChange,
-                            onAutoDetectDocument = onAutoDetectDocument
+                            onAutoDetectDocument = onAutoDetectDocument,
+                            perspectiveFill = uiState.perspectiveFill,
+                            onPerspectiveFillChange = { viewModel.setPerspectiveFill(it) }
                         )
                     }
 

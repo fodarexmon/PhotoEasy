@@ -26,7 +26,8 @@ class DocumentQuad(val points: FloatArray, val score: Float) {
  * lines can form (plus the largest region unlike the background) → scored by edge support along
  * the sides, contrast across them, shape and size → the best ones refined on the full-resolution
  * image to sub-pixel accuracy. Corners come from intersecting the sides, so a finger over a
- * corner, a folded or rounded corner, or a corner outside the frame does not pull it off.
+ * corner, a folded or rounded corner does not pull it off, and a corner cut off by the frame
+ * is placed where it really is, outside the photo.
  *
  * Pure Kotlin (no Android types), so it runs anywhere.
  */
@@ -384,7 +385,7 @@ object DocumentDetector {
         for (k in 0..3) {
             val x = c[2 * k]; val y = c[2 * k + 1]
             if (!x.isFinite() || !y.isFinite()) return 0f
-            if (x < -0.15f * w || x > 1.15f * w || y < -0.15f * h || y > 1.15f * h) return 0f
+            if (x < -0.35f * w || x > 1.35f * w || y < -0.35f * h || y > 1.35f * h) return 0f
         }
         if (!isConvex(c)) return 0f
         val area = polyArea(c) / (w.toFloat() * h)
@@ -592,11 +593,14 @@ object DocumentDetector {
         return worst
     }
 
-    /** Inside the image (the corner handles cannot leave it); corners within [snap] of an edge go onto it. */
+    /**
+     * Corners may lie outside the photo (a page whose corner is cut off), up to half its size;
+     * corners within [snap] of an edge go onto it.
+     */
     private fun clampToImage(c: FloatArray, w: Int, h: Int, snap: Float) = FloatArray(8) { k ->
         val lim = if (k % 2 == 0) w.toFloat() else h.toFloat()
-        val v = c[k].coerceIn(0f, lim)
-        if (v < snap) 0f else if (v > lim - snap) lim else v
+        val v = c[k].coerceIn(-0.5f * lim, 1.5f * lim)
+        if (abs(v) < snap) 0f else if (abs(v - lim) < snap) lim else v
     }
 
     /** TL, TR, BR, BL: clockwise on screen, starting at the corner nearest the top-left. */

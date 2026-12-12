@@ -637,6 +637,32 @@ class ProToolsTest {
     }
 
     @Test
+    fun `document detection places a cut-off corner outside the photo`() {
+        val w = 800; val h = 600
+        // Top-left corner outside the frame; both of its sides partly visible.
+        val q = floatArrayOf(-40f, 75f, 625f, 30f, 600f, 500f, 150f, 475f)
+        val r = com.example.engine.DocumentDetector.detect(docScene(w, h, q, wood, Color.rgb(245, 245, 240)), w, h)
+        assertTrue("found", r.isNotEmpty())
+        assertTrue("real corner: ${r[0].points.joinToString()}", docError(r[0].points, q) < 3f)
+        assertTrue("outside the photo", r[0].points[0] < 0f)
+    }
+
+    @Test
+    fun `perspective crop fills the parts outside the photo`() {
+        val src = solid(100, 100, Color.RED)
+        // The chosen quad reaches 50 px left of the photo: output 150×100.
+        val quadToRect = android.graphics.Matrix().apply {
+            setPolyToPoly(floatArrayOf(-50f, 0f, 100f, 0f, 100f, 100f, -50f, 100f), 0, floatArrayOf(0f, 0f, 150f, 0f, 150f, 100f, 0f, 100f), 0, 4)
+        }
+        fun warp(fill: Int) = com.example.engine.ImageProcessor.warpWithFill(src, quadToRect, 150, 100, quadToRect, 100, 100, fill)
+        val t = warp(0); val wh = warp(1); val e = warp(2)
+        assertEquals("transparent outside", 0, Color.alpha(t.getPixel(20, 50)))
+        assertEquals("white outside", Color.WHITE, wh.getPixel(20, 50))
+        assertEquals("edges extended", Color.RED, e.getPixel(20, 50))
+        for (b in listOf(t, wh, e)) assertEquals("photo kept", Color.RED, b.getPixel(110, 50))
+    }
+
+    @Test
     fun `grain adds a fixed pattern that scales with the image`() {
         fun grained(size: Int): IntArray {
             val a = IntArray(size * size) { Color.rgb(128, 128, 128) }

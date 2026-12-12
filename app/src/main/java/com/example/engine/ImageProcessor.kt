@@ -1271,6 +1271,38 @@ object ImageProcessor {
     private fun Float.roundToIntSafe(): Int = if (isFinite()) kotlin.math.round(this).toInt() else 0
 
     /**
+     * [src] drawn through [m] onto a [w]×[h] bitmap. Where the document ([docW]×[docH], mapped by
+     * [docToOut]) does not reach, [fill]: 0 leaves it transparent, 1 paints it white, 2 extends
+     * the picture's edge pixels.
+     */
+    fun warpWithFill(src: Bitmap, m: Matrix, w: Int, h: Int, docToOut: Matrix, docW: Int, docH: Int, fill: Int): Bitmap {
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        if (fill != 0) {
+            if (fill == 1) c.drawColor(Color.WHITE)
+            else {
+                val p = Paint(Paint.FILTER_BITMAP_FLAG)
+                p.shader = android.graphics.BitmapShader(src, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+                    .apply { setLocalMatrix(m) }
+                c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+            }
+            clearDocumentArea(c, docToOut, docW, docH)
+        }
+        c.drawBitmap(src, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        return out
+    }
+
+    /** Erases, on [c], the area the document ([docW]×[docH] through [docToOut]) covers. */
+    fun clearDocumentArea(c: Canvas, docToOut: Matrix, docW: Int, docH: Int) {
+        val cover = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val cm = Matrix().apply { setScale(docW / 64f, docH / 64f); postConcat(docToOut) }
+        c.drawBitmap(cover, cm, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+        })
+        cover.recycle()
+    }
+
+    /**
      * Finds a document / poster / screen in the photo ([DocumentDetector]): the best outline as
      * TL, TR, BR, BL in [bitmap] pixels, or null when nothing convincing is found.
      */
