@@ -545,6 +545,97 @@ class ProToolsTest {
         assertTrue("sharpen changes the result", !sharp.contentEquals(a))
     }
 
+    private fun docScene(
+        w: Int, h: Int, q: FloatArray, bg: (Int, Int) -> Int, paper: Int, seed: Long = 1,
+        noise: Double = 4.0, text: Boolean = true, finger: Boolean = false
+    ): IntArray {
+        val rnd = java.util.Random(seed)
+        fun inQuad(x: Float, y: Float): Boolean {
+            var sign = 0
+            for (k in 0..3) {
+                val j = (k + 1) % 4
+                val cr = (q[2 * j] - q[2 * k]) * (y - q[2 * k + 1]) - (q[2 * j + 1] - q[2 * k + 1]) * (x - q[2 * k])
+                val s = if (cr > 0) 1 else -1
+                if (sign == 0) sign = s else if (s != sign) return false
+            }
+            return true
+        }
+        val top = (q[1] + q[3]) / 2; val bottom = (q[5] + q[7]) / 2
+        val left = (q[0] + q[6]) / 2; val right = (q[2] + q[4]) / 2
+        return IntArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            val fx = x + 0.5f; val fy = y + 0.5f
+            var c = bg(x, y)
+            if (inQuad(fx, fy)) {
+                c = paper
+                val u = (fx - left) / (right - left); val v = (fy - top) / (bottom - top)
+                // Text: short words on lines.
+                if (text && u in 0.12f..0.88f && v in 0.1f..0.9f && (v * 40).toInt() % 2 == 0 && (u * 30).toInt() % 3 != 0) c = Color.rgb(40, 40, 45)
+            }
+            if (finger) { val dx = fx - q[4]; val dy = fy - q[5]; if (dx * dx / 900f + dy * dy / 4900f < 1f && fy > q[5] - 40) c = Color.rgb(205, 150, 120) }
+            val n = { (rnd.nextGaussian() * noise).toInt() }
+            Color.rgb((Color.red(c) + n()).coerceIn(0, 255), (Color.green(c) + n()).coerceIn(0, 255), (Color.blue(c) + n()).coerceIn(0, 255))
+        }
+    }
+
+    private fun docError(found: FloatArray, truth: FloatArray): Float {
+        val t = com.example.engine.DocumentDetector.order(truth)
+        return (0..3).maxOf { kotlin.math.hypot(found[2 * it] - t[2 * it], found[2 * it + 1] - t[2 * it + 1]) }
+    }
+
+    private val wood: (Int, Int) -> Int = { _, y -> Color.rgb(120 + (20 * kotlin.math.sin(y / 9.0)).toInt(), 80, 50) }
+
+    @Test
+    fun `document detection finds a tilted page accurately`() {
+        val w = 800; val h = 600
+        val q = floatArrayOf(200f, 125f, 625f, 150f, 600f, 500f, 175f, 475f)
+        val r = com.example.engine.DocumentDetector.detect(docScene(w, h, q, wood, Color.rgb(245, 245, 240)), w, h)
+        assertTrue("found", r.isNotEmpty())
+        assertTrue("accurate: ${docError(r[0].points, q)}", docError(r[0].points, q) < 2.5f)
+        assertTrue("confident", r[0].isConfident)
+        // TL, TR, BR, BL order.
+        val p = r[0].points
+        assertTrue(p[0] < p[2] && p[1] < p[5] && p[6] < p[4])
+    }
+
+    @Test
+    fun `document detection handles white on light, 45 degrees and a finger on a corner`() {
+        val w = 800; val h = 600
+        val light: (Int, Int) -> Int = { _, _ -> Color.rgb(220, 218, 212) }
+        val q1 = floatArrayOf(190f, 100f, 590f, 120f, 610f, 525f, 165f, 500f)
+        val r1 = com.example.engine.DocumentDetector.detect(docScene(w, h, q1, light, Color.rgb(250, 250, 250)), w, h)
+        assertTrue("white on light: ${r1.firstOrNull()?.let { docError(it.points, q1) }}", r1.isNotEmpty() && docError(r1[0].points, q1) < 3f)
+        val a = Math.toRadians(45.0)
+        val q2 = FloatArray(8)
+        listOf(-190f to -150f, 190f to -150f, 190f to 150f, -190f to 150f).forEachIndexed { i, (x, y) ->
+            q2[2 * i] = 400f + x * kotlin.math.cos(a).toFloat() - y * kotlin.math.sin(a).toFloat()
+            q2[2 * i + 1] = 300f + x * kotlin.math.sin(a).toFloat() + y * kotlin.math.cos(a).toFloat()
+        }
+        val r2 = com.example.engine.DocumentDetector.detect(docScene(w, h, q2, wood, Color.rgb(245, 245, 240)), w, h)
+        assertTrue("45 degrees", r2.isNotEmpty() && docError(r2[0].points, q2) < 3f)
+        val q3 = floatArrayOf(200f, 125f, 625f, 150f, 600f, 500f, 175f, 475f)
+        val r3 = com.example.engine.DocumentDetector.detect(docScene(w, h, q3, wood, Color.rgb(245, 245, 240), finger = true), w, h)
+        assertTrue("finger: ${r3.firstOrNull()?.let { docError(it.points, q3) }}", r3.isNotEmpty() && docError(r3[0].points, q3) < 3f)
+    }
+
+    @Test
+    fun `document detection finds nothing in a plain photo and offers alternatives`() {
+        val w = 640; val h = 480
+        val rnd = java.util.Random(3)
+        val sky = IntArray(w * h) { i -> val y = i / w; Color.rgb((90 + y / 5 + rnd.nextGaussian() * 4).toInt().coerceIn(0, 255), 140 + y / 6, 220 - y / 10) }
+        assertTrue("no document in the sky", com.example.engine.DocumentDetector.detect(sky, w, h).isEmpty())
+        // Two pages: both offered.
+        val bg: (Int, Int) -> Int = { _, _ -> Color.rgb(60, 70, 80) }
+        val q1 = floatArrayOf(40f, 60f, 290f, 60f, 290f, 420f, 40f, 420f)
+        val q2 = floatArrayOf(350f, 80f, 600f, 80f, 600f, 400f, 350f, 400f)
+        val a = docScene(w, h, q1, bg, Color.rgb(240, 240, 235), text = false)
+        val b = docScene(w, h, q2, bg, Color.rgb(240, 240, 235), seed = 2, text = false)
+        val both = IntArray(w * h) { i -> if (i % w < 320) a[i] else b[i] }
+        val r = com.example.engine.DocumentDetector.detect(both, w, h)
+        assertTrue("two suggestions: ${r.size}", r.size >= 2)
+        assertTrue("both pages offered", r.any { docError(it.points, q1) < 3f } && r.any { docError(it.points, q2) < 3f })
+    }
+
     @Test
     fun `grain adds a fixed pattern that scales with the image`() {
         fun grained(size: Int): IntArray {

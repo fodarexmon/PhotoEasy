@@ -50,6 +50,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.min
@@ -2719,32 +2720,66 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    // Outlines from the last detection; tapping detect again (corners untouched) cycles them.
+    private var docCandidates: List<Pair<List<PointF>, Float>> = emptyList()
+    private var docCandidateIndex = 0
+    private var docCandidateProject: Project? = null
+
+    private fun sameCorners(a: List<PointF>, b: List<PointF>): Boolean =
+        a.size == b.size && a.indices.all { kotlin.math.abs(a[it].x - b[it].x) < 0.5f && kotlin.math.abs(a[it].y - b[it].y) < 0.5f }
+
     /** Places the perspective corners on a detected document / poster / screen. */
     fun autoDetectPerspective() {
         val proj = _uiState.value.currentProject ?: return
+        val current = _uiState.value.perspectiveCorners
+        if (docCandidateProject === proj && docCandidates.size > 1 &&
+            sameCorners(current, docCandidates[docCandidateIndex].first)
+        ) {
+            docCandidateIndex = (docCandidateIndex + 1) % docCandidates.size
+            val (corners, score) = docCandidates[docCandidateIndex]
+            _uiState.value = _uiState.value.copy(
+                perspectiveCorners = corners,
+                perspectiveVertical = 0f,
+                perspectiveHorizontal = 0f,
+                statusMessage = tr(R.string.status_document_candidate, docCandidateIndex + 1, docCandidates.size) +
+                    if (score < com.example.engine.DocumentDetector.CONFIDENT) " · " + tr(R.string.status_document_low_confidence) else ""
+            )
+            return
+        }
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_detecting_document))
             try {
-                val corners = withContext(Dispatchers.Default) {
+                val found = withContext(Dispatchers.Default) {
                     val img = LayerRenderer.renderCompositeCanvas(
                         getApplication(), proj.layers, proj.width, proj.height,
-                        includeBackground = true, maxPreviewDimension = 512
+                        includeBackground = true, maxPreviewDimension = 1600
                     )
                     try {
                         val sx = proj.width.toFloat() / img.width
                         val sy = proj.height.toFloat() / img.height
-                        ImageProcessor.detectDocumentCorners(img)?.map { PointF(it.x * sx, it.y * sy) }
+                        ImageProcessor.detectDocumentCandidates(img, 3) { ensureActive() }.map { (c, s) ->
+                            c.map { PointF((it.x * sx).coerceIn(0f, proj.width.toFloat()), (it.y * sy).coerceIn(0f, proj.height.toFloat())) } to s
+                        }
                     } finally {
                         if (!img.isRecycled) img.recycle()
                     }
                 }
-                _uiState.value = if (corners != null) {
+                docCandidates = found
+                docCandidateIndex = 0
+                docCandidateProject = proj
+                _uiState.value = if (found.isNotEmpty()) {
+                    val (corners, score) = found[0]
+                    val msg = when {
+                        score < com.example.engine.DocumentDetector.CONFIDENT -> tr(R.string.status_document_low_confidence)
+                        found.size > 1 -> tr(R.string.status_document_detected_more)
+                        else -> tr(R.string.status_document_detected)
+                    }
                     _uiState.value.copy(
                         perspectiveCorners = corners,
                         perspectiveVertical = 0f,
                         perspectiveHorizontal = 0f,
                         isProcessing = false,
-                        statusMessage = tr(R.string.status_document_detected)
+                        statusMessage = msg
                     )
                 } else {
                     _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_document_not_found))

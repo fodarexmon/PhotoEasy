@@ -1471,4 +1471,7 @@
     <string name="denoise_sharpen">Sharpen details</string>
     <string name="denoise_blue">Blue channel (extra)</string>
     <string name="denoise_jpeg">Remove JPEG artifacts</string>
+    <string name="status_document_detected_more">Document corners placed — tap again for another suggestion</string>
+    <string name="status_document_candidate">Suggestion %1$d of %2$d</string>
+    <string name="status_document_low_confidence">Edges are unclear — check the corners</string>
 </resources>

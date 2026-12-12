@@ -1271,6 +1271,100 @@ object ImageProcessor {
     private fun Float.roundToIntSafe(): Int = if (isFinite()) kotlin.math.round(this).toInt() else 0
 
     /**
+     * Finds a document / poster / screen in the photo ([DocumentDetector]): the best outline as
+     * TL, TR, BR, BL in [bitmap] pixels, or null when nothing convincing is found.
+     */
+    fun detectDocumentCorners(bitmap: Bitmap): List<PointF>? =
+        detectDocumentCandidates(bitmap, 1).firstOrNull()?.first
+
+    /** Up to [max] outlines (corners TL, TR, BR, BL and a 0..1 score), best first. */
+    fun detectDocumentCandidates(bitmap: Bitmap, max: Int = 3, checkCancel: () -> Unit = {}): List<Pair<List<PointF>, Float>> {
+        val w = bitmap.width; val h = bitmap.height
+        if (w < 16 || h < 16) return emptyList()
+        val px = IntArray(w * h)
+        bitmap.getPixels(px, 0, w, 0, 0, w, h)
+        return DocumentDetector.detect(px, w, h, max, checkCancel).map { q ->
+            List(4) { PointF(q.points[2 * it], q.points[2 * it + 1]) } to q.score
+        }
+    }
+
+    /**
+     * Unwarps a perspective quadrilateral into a flat rectangular bitmap.
+     * Takes 4 source corners [top-left, top-right, bottom-right, bottom-left]
+     * and maps them to a rectangular output of size destWidth x destHeight.
+     */
+    // ---------------------------------------------------------------------------------------------
+    // Perspective helpers
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Real width / height ratio of the rectangle photographed as the quad [corners] (TL, TR, BR, BL,
+     * document pixels), assuming the optical centre is the image centre (Zhang & He, "Whiteboard
+     * scanning"). Taking the longest sides instead stretches or squashes documents shot at an
+     * angle. Returns null when the quad is degenerate.
+     */
+    fun estimateRectAspect(corners: List<PointF>, docW: Int, docH: Int): Float? {
+        if (corners.size < 4) return null
+        val u0 = docW / 2.0
+        val v0 = docH / 2.0
+        // m1 = TL, m2 = TR, m3 = BL, m4 = BR
+        val x1 = corners[0].x.toDouble(); val y1 = corners[0].y.toDouble()
+        val x2 = corners[1].x.toDouble(); val y2 = corners[1].y.toDouble()
+        val x3 = corners[3].x.toDouble(); val y3 = corners[3].y.toDouble()
+        val x4 = corners[2].x.toDouble(); val y4 = corners[2].y.toDouble()
+        val d2 = (y2 - y4) * x3 - (x2 - x4) * y3 + x2 * y4 - y2 * x4
+        val d3 = (y3 - y4) * x2 - (x3 - x4) * y2 + x3 * y4 - y3 * x4
+        if (kotlin.math.abs(d2) < 1e-9 || kotlin.math.abs(d3) < 1e-9) return null
+        val k2 = ((y1 - y4) * x3 - (x1 - x4) * y3 + x1 * y4 - y1 * x4) / d2
+        val k3 = ((y1 - y4) * x2 - (x1 - x4) * y2 + x1 * y4 - y1 * x4) / d3
+        val n21 = k2 * x2 - x1; val n22 = k2 * y2 - y1; val n23 = k2 - 1.0
+        val n31 = k3 * x3 - x1; val n32 = k3 * y3 - y1; val n33 = k3 - 1.0
+        val ratio: Double
+        val denom = n23 * n33
+        val f2 = if (kotlin.math.abs(denom) < 1e-9) -1.0 else -(
+            (n21 * n31 - (n21 * n33 + n23 * n31) * u0 + n23 * n33 * u0 * u0) +
+                (n22 * n32 - (n22 * n33 + n23 * n32) * v0 + n23 * n33 * v0 * v0)
+            ) / denom
+        ratio = if (f2 > 1.0) {
+            val f = kotlin.math.sqrt(f2)
+            fun norm2(a: Double, b: Double, c: Double): Double {
+                val p = (a - u0 * c) / f
+                val q = (b - v0 * c) / f
+                return p * p + q * q + c * c
+            }
+            kotlin.math.sqrt(norm2(n21, n22, n23) / norm2(n31, n32, n33))
+        } else {
+            // Opposite sides (almost) parallel: trapezoid / rectangle geometry.
+            val top = kotlin.math.hypot(x2 - x1, y2 - y1)
+            val bot = kotlin.math.hypot(x4 - x3, y4 - y3)
+            val dx12 = x2 - x1; val dy12 = y2 - y1
+            val l12 = kotlin.math.hypot(dx12, dy12)
+            val hDist = if (l12 > 1e-6) (
+                kotlin.math.abs(dx12 * (y1 - y3) - (x1 - x3) * dy12) +
+                kotlin.math.abs(dx12 * (y1 - y4) - (x1 - x4) * dy12)
+            ) / (2.0 * l12) else 0.0
+            val avgW = (top + bot) / 2.0
+            if (hDist > 1e-6) avgW / hDist else kotlin.math.sqrt((n21 * n21 + n22 * n22) / (n31 * n31 + n32 * n32))
+        }
+        if (!ratio.isFinite() || ratio <= 0.0) return null
+        return ratio.toFloat().coerceIn(0.1f, 10f)
+    }
+
+    /** Output size of a perspective crop: real proportions (or [aspect] when given), longest side kept. */
+    fun perspectiveOutputSize(corners: List<PointF>, docW: Int, docH: Int, aspect: Float?): Pair<Int, Int> {
+        if (corners.size < 4) return docW to docH
+        fun len(a: PointF, b: PointF) = kotlin.math.hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble()).toFloat()
+        val wSide = max(len(corners[0], corners[1]), len(corners[3], corners[2]))
+        val hSide = max(len(corners[0], corners[3]), len(corners[1], corners[2]))
+        val ratio = aspect?.takeIf { it > 0f } ?: estimateRectAspect(corners, docW, docH) ?: (wSide / hSide.coerceAtLeast(1f))
+        val longest = max(wSide, hSide).coerceAtLeast(50f)
+        val (w, h) = if (ratio >= 1f) longest to longest / ratio else longest * ratio to longest
+        return w.roundToIntSafe().coerceIn(50, 8192) to h.roundToIntSafe().coerceIn(50, 8192)
+    }
+
+    private fun Float.roundToIntSafe(): Int = if (isFinite()) kotlin.math.round(this).toInt() else 0
+
+    /**
      * Finds a document / poster / screen in the photo: the largest region whose colour differs
      * from the background sampled along the image border, then its four extreme corners.
      * Returns TL, TR, BR, BL in [bitmap] pixels, or null when nothing convincing is found.
