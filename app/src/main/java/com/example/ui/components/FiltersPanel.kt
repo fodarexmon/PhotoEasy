@@ -912,9 +912,34 @@ fun ProEffectControls(effect: ProFilterType, params: com.example.engine.ProEffec
             }
         }
         ProFilterType.NOISE_REDUCTION -> {
+            // Lightroom's Detail panel: luminance (detail, contrast), colour (detail, smoothness).
+            Text(stringResource(R.string.denoise_luminance_group), color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
             ProEffectSlider(stringResource(R.string.effect_luminance_noise), p.p1, 0f..100f, "%") { v -> upd { it.copy(p1 = v) } }
-            ProEffectSlider(stringResource(R.string.effect_color_noise), p.p2, 0f..100f, "%") { v -> upd { it.copy(p2 = v) } }
             ProEffectSlider(stringResource(R.string.effect_detail), p.p3, 0f..100f, "%") { v -> upd { it.copy(p3 = v) } }
+            ProEffectSlider(stringResource(R.string.denoise_contrast), p.p4, 0f..100f, "%") { v -> upd { it.copy(p4 = v) } }
+            Text(stringResource(R.string.denoise_color_group), color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+            ProEffectSlider(stringResource(R.string.effect_color_noise), p.p2, 0f..100f, "%") { v -> upd { it.copy(p2 = v) } }
+            ProEffectSlider(stringResource(R.string.denoise_color_detail), p.p5, 0f..100f, "%") { v -> upd { it.copy(p5 = v) } }
+            ProEffectSlider(stringResource(R.string.denoise_smoothness), p.p6, 0f..100f, "%") { v -> upd { it.copy(p6 = v) } }
+            // More: sharpen the cleaned detail, extra blue-channel reduction, JPEG blocks.
+            var moreOpen by remember { mutableStateOf(p.p7 > 0f || p.angle > 0f || p.halo) }
+            TextButton(onClick = { moreOpen = !moreOpen }) {
+                Text((if (moreOpen) "▾ " else "▸ ") + stringResource(R.string.denoise_more), fontSize = 12.sp)
+            }
+            if (moreOpen) {
+                ProEffectSlider(stringResource(R.string.denoise_sharpen), p.p7, 0f..100f, "%") { v -> upd { it.copy(p7 = v) } }
+                ProEffectSlider(stringResource(R.string.denoise_blue), p.angle.coerceIn(0f, 100f), 0f..100f, "%") { v -> upd { it.copy(angle = v) } }
+                Row(Modifier.padding(horizontal = 4.dp)) {
+                    FilterChip(
+                        selected = p.halo,
+                        onClick = { upd { it.copy(halo = !it.halo) } },
+                        label = { Text(stringResource(R.string.denoise_jpeg), fontSize = 12.sp) },
+                        modifier = Modifier.heightIn(min = 38.dp).testTag("chip_denoise_jpeg")
+                    )
+                }
+            }
         }
         ProFilterType.MOTION_BLUR -> {
             ProEffectSlider(stringResource(R.string.effect_distance), p.p1, 1f..200f, "px") { v -> upd { it.copy(p1 = v) } }

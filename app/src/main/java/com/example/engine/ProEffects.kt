@@ -72,7 +72,7 @@ object ProEffects {
         ProFilterType.SURFACE_BLUR -> ProEffectParams(8f, 20f)
         ProFilterType.OIL_PAINT -> ProEffectParams(3f, 40f)
         ProFilterType.SHARPEN -> ProEffectParams(120f, 1.2f, 2f, p4 = 10f, halo = true)
-        ProFilterType.NOISE_REDUCTION -> ProEffectParams(40f, 50f, 50f)
+        ProFilterType.NOISE_REDUCTION -> ProEffectParams(40f, 50f, 50f, p5 = 50f, p6 = 50f)
         ProFilterType.MOTION_BLUR -> ProEffectParams(30f, 0f)
         ProFilterType.RADIAL_BLUR -> ProEffectParams(30f)
         ProFilterType.LENS_BLUR -> ProEffectParams(12f, 40f)
@@ -117,7 +117,16 @@ object ProEffects {
             ProFilterType.SURFACE_BLUR -> surfaceBlur(src, w, h, p.p1, p.p2, ctx)
             ProFilterType.OIL_PAINT -> oilPaint(src, w, h, p.p1, p.p2, ctx)
             ProFilterType.SHARPEN -> sharpen(src, w, h, p, ctx)
-            ProFilterType.NOISE_REDUCTION -> denoise(src, w, h, p.p1, p.p2, p.p3, ctx)
+            // p1 luminance, p2 colour, p3 detail, p4 contrast, p5 colour detail, p6 smoothness,
+            // p7 sharpen, angle = extra blue-channel reduction, halo = JPEG deblocking.
+            ProFilterType.NOISE_REDUCTION -> Denoise.apply(
+                src, w, h,
+                DenoiseOptions(
+                    luminance = p.p1, detail = p.p3, contrast = p.p4, color = p.p2, colorDetail = p.p5,
+                    smoothness = p.p6, sharpen = p.p7, blue = p.angle.coerceIn(0f, 100f), jpeg = p.halo
+                ),
+                checkCancel = { ctx.check() }
+            )
             ProFilterType.MOTION_BLUR -> motionBlur(src, w, h, p.p1, p.p2, ctx)
             ProFilterType.RADIAL_BLUR -> radialBlur(src, w, h, p.p1, p.mode, p.centerX, p.centerY, ctx)
             ProFilterType.LENS_BLUR -> lensBlur(src, w, h, p.p1, p.p2, ctx)
@@ -714,64 +723,6 @@ object ProEffects {
     // ---------------------------------------------------------------------------------------------
     // Noise reduction (luminance + colour, YCbCr)
     // ---------------------------------------------------------------------------------------------
-
-    private fun denoise(src: IntArray, w: Int, h: Int, luminance: Float, color: Float, detail: Float, ctx: Ctx): IntArray {
-        val sL = (luminance / 100f).coerceIn(0f, 1f)
-        val sC = (color / 100f).coerceIn(0f, 1f)
-        val keep = (detail / 100f).coerceIn(0f, 1f)
-        val out = src.copyOf()
-        if (sL < 0.005f && sC < 0.005f) return out
-        val rL = 1 + (sL * 2f).roundToInt()
-        val rC = 2 + (sC * 8f).roundToInt()
-        val epsL = (0.012f + 0.09f * sL).let { it * it }
-        val epsC = (0.01f + 0.06f * sC).let { it * it }
-        val pad = 2 * max(rL, rC) + 2
-        strips(h, pad, ctx, 0f, 1f) { ps, sh, co, ch ->
-            val n = w * sh
-            val yy = FloatArray(n); val cb = FloatArray(n); val cr = FloatArray(n)
-            for (i in 0 until n) {
-                val c = src[ps * w + i]
-                val r = ((c shr 16) and 0xFF) / 255f
-                val g = ((c shr 8) and 0xFF) / 255f
-                val b = (c and 0xFF) / 255f
-                yy[i] = 0.299f * r + 0.587f * g + 0.114f * b
-                cb[i] = (b - yy[i]) * 0.564f
-                cr[i] = (r - yy[i]) * 0.713f
-            }
-            val t1 = FloatArray(n); val t2 = FloatArray(n); val t3 = FloatArray(n)
-            val t4 = FloatArray(n); val t5 = FloatArray(n); val tmp = FloatArray(n)
-            val yOut = FloatArray(n)
-            if (sL >= 0.005f) {
-                guided(yy, yy, yOut, w, sh, rL, epsL, t1, t2, t3, t4, t5, tmp)
-                // Detail recovery: bring back part of the fine structure the filter removed.
-                val back = keep * 0.55f
-                for (i in 0 until n) yOut[i] = yOut[i] + (yy[i] - yOut[i]) * back
-            } else System.arraycopy(yy, 0, yOut, 0, n)
-            val cbOut = FloatArray(n); val crOut = FloatArray(n)
-            if (sC >= 0.005f) {
-                // Colour noise: smoothed strongly, guided by the (clean) luminance so colours stay
-                // inside their objects instead of bleeding across edges.
-                guided(yOut, cb, cbOut, w, sh, rC, epsC, t1, t2, t3, t4, t5, tmp)
-                guided(yOut, cr, crOut, w, sh, rC, epsC, t1, t2, t3, t4, t5, tmp)
-            } else {
-                System.arraycopy(cb, 0, cbOut, 0, n); System.arraycopy(cr, 0, crOut, 0, n)
-            }
-            for (row in co until co + ch) for (x in 0 until w) {
-                val i = row * w + x
-                val gi = (ps + row) * w + x
-                val c = src[gi]
-                val y0 = yOut[i]
-                val r = y0 + crOut[i] / 0.713f
-                val b = y0 + cbOut[i] / 0.564f
-                val g = (y0 - 0.299f * r - 0.114f * b) / 0.587f
-                out[gi] = (c and 0xFF000000.toInt()) or
-                    ((r * 255f).roundToInt().coerceIn(0, 255) shl 16) or
-                    ((g * 255f).roundToInt().coerceIn(0, 255) shl 8) or
-                    (b * 255f).roundToInt().coerceIn(0, 255)
-            }
-        }
-        return out
-    }
 
     // ---------------------------------------------------------------------------------------------
     // Motion and radial blur (bilinear, recursive doubling)

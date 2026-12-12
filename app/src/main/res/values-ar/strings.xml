@@ -1466,4 +1466,13 @@
     <string name="sharpen_shadows_width">الظلال: مدى الدرجات</string>
     <string name="sharpen_highlights_fade">الإضاءات: تخفيف</string>
     <string name="sharpen_highlights_width">الإضاءات: مدى الدرجات</string>
+    <string name="denoise_luminance_group">الإضاءة</string>
+    <string name="denoise_color_group">الألوان</string>
+    <string name="denoise_contrast">التباين</string>
+    <string name="denoise_color_detail">تفاصيل اللون</string>
+    <string name="denoise_smoothness">النعومة</string>
+    <string name="denoise_more">المزيد</string>
+    <string name="denoise_sharpen">زيادة حدة التفاصيل</string>
+    <string name="denoise_blue">القناة الزرقاء (إضافي)</string>
+    <string name="denoise_jpeg">إزالة تشوه JPEG</string>
 </resources>
