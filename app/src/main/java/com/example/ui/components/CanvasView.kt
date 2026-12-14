@@ -239,6 +239,15 @@ fun CanvasView(
     isPenMode: Boolean = false,
     onShapeDrag: ((PointF, PointF, com.example.ui.viewmodel.StrokePhase) -> Unit)? = null,
     onPenGesture: ((PointF, PointF, com.example.ui.viewmodel.StrokePhase, Float) -> Unit)? = null,
+    /** View aids: grid (0 none, 1 thirds, 2 grid), rulers and fixed guides (document px). */
+    gridMode: Int = 0,
+    gridDivisions: Int = 8,
+    showRulers: Boolean = false,
+    showGuides: Boolean = true,
+    snapToGuides: Boolean = true,
+    guidesX: List<Float> = emptyList(),
+    guidesY: List<Float> = emptyList(),
+    onGuidesChange: ((List<Float>, List<Float>) -> Unit)? = null,
     onMoveSelection: ((Float, Float) -> Unit)? = null,
     isQuickMaskView: Boolean = false,
     onTemporarySubtract: ((Boolean) -> Unit)? = null,
@@ -324,6 +333,13 @@ fun CanvasView(
     val latestIsPenMode by rememberUpdatedState(isPenMode)
     val latestOnShapeDrag by rememberUpdatedState(onShapeDrag)
     val latestOnPenGesture by rememberUpdatedState(onPenGesture)
+    val latestGuidesX by rememberUpdatedState(guidesX)
+    val latestGuidesY by rememberUpdatedState(guidesY)
+    val latestSnapToGuides by rememberUpdatedState(snapToGuides && showGuides)
+    val latestOnGuidesChange by rememberUpdatedState(onGuidesChange)
+    // A guide being dragged from a ruler: axis (true = vertical line at x) and its document value.
+    var rulerDrag by remember { mutableStateOf<Pair<Boolean, Float>?>(null) }
+    var rulerDragging by remember { mutableStateOf(false) }
     val latestOnShapeEdited by rememberUpdatedState(onShapeEdited)
     val latestOnMoveSelection by rememberUpdatedState(onMoveSelection)
     val haptic = LocalHapticFeedback.current
@@ -864,7 +880,7 @@ fun CanvasView(
                             activeTool == ActiveTool.ADJUST || activeTool == ActiveTool.FILTERS || activeTool == ActiveTool.EFFECTS || activeTool == ActiveTool.STICKERS ||
                             activeTool == ActiveTool.LAYERS || activeTool == ActiveTool.TEXT)
                         if (pressed >= 2) multiTouchActive = true
-                        val shouldTransformViewport = pressed >= 2 || (pressed == 1 && oneFingerViewportPan)
+                        val shouldTransformViewport = pressed >= 2 || (pressed == 1 && oneFingerViewportPan && !rulerDragging)
                         if (shouldTransformViewport) {
                             // Only pointers that were down in BOTH the previous and the current event
                             // are used. Compose's calculatePan/Zoom mix a finger that just landed or
@@ -1646,6 +1662,7 @@ fun CanvasView(
                                                 val minX = xs.min(); val maxX = xs.max(); val minY = ys.min(); val maxY = ys.max()
                                                 val tx = arrayListOf(0f, docW / 2f, docW)
                                                 val ty = arrayListOf(0f, docH / 2f, docH)
+                                                if (latestSnapToGuides) { tx.addAll(latestGuidesX); ty.addAll(latestGuidesY) }
                                                 latestProject.layers.forEachIndexed { i, other ->
                                                     if (i == latestSelectedLayerIndex || !other.isVisible || other.type == com.example.data.model.LayerType.ADJUSTMENT ||
                                                         other.type == com.example.data.model.LayerType.COLOR_FILL) return@forEachIndexed
@@ -2279,6 +2296,37 @@ fun CanvasView(
             }
 
             // 5b. Draw Polygon Selection Preview (when POLYGON selection tool active)
+            // Grid (rule of thirds or regular cells) over the image, then the fixed guides.
+            run {
+                fun gx(x: Float) = startX + (x / project.width) * targetDrawW
+                fun gy(y: Float) = startY + (y / project.height) * targetDrawH
+                val gridColor = Color.White.copy(alpha = 0.55f)
+                val gridShadow = Color.Black.copy(alpha = 0.35f)
+                val lines = ArrayList<Pair<Boolean, Float>>()
+                if (gridMode == 1) {
+                    lines += true to project.width / 3f; lines += true to project.width * 2f / 3f
+                    lines += false to project.height / 3f; lines += false to project.height * 2f / 3f
+                } else if (gridMode == 2) {
+                    val cell = kotlin.math.min(project.width, project.height) / gridDivisions.coerceIn(2, 64).toFloat()
+                    var x = cell; while (x < project.width - 0.5f) { lines += true to x; x += cell }
+                    var y = cell; while (y < project.height - 0.5f) { lines += false to y; y += cell }
+                }
+                for ((vertical, v) in lines) {
+                    val a = if (vertical) Offset(gx(v), startY) else Offset(startX, gy(v))
+                    val b = if (vertical) Offset(gx(v), startY + targetDrawH) else Offset(startX + targetDrawW, gy(v))
+                    drawLine(gridShadow, a + Offset(0.5f, 0.5f), b + Offset(0.5f, 0.5f), strokeWidth = 1.dp.toPx())
+                    drawLine(gridColor, a, b, strokeWidth = 1.dp.toPx())
+                }
+                if (showGuides || rulerDrag != null) {
+                    val guideColor = Color(0xFF22D3EE)
+                    val all = (if (showGuides) guidesX.map { true to it } + guidesY.map { false to it } else emptyList()) + listOfNotNull(rulerDrag)
+                    for ((vertical, v) in all) {
+                        if (vertical) drawLine(guideColor, Offset(gx(v), 0f), Offset(gx(v), size.height), strokeWidth = 1.dp.toPx())
+                        else drawLine(guideColor, Offset(0f, gy(v)), Offset(size.width, gy(v)), strokeWidth = 1.dp.toPx())
+                    }
+                }
+            }
+
             // The Pen's path, its anchors and the handles of the last anchor.
             if (activeTool == ActiveTool.SHAPES && penNodes.isNotEmpty()) {
                 fun sx(x: Float) = startX + (x / project.width) * targetDrawW
@@ -2987,6 +3035,97 @@ fun CanvasView(
         // Zoom percentage: a small, unobtrusive badge (pinch to zoom). It dims when the zoom is not
         // changing so it never hides the image; tapping it fits the image to the screen.
         val zoomPercent = (scale * 100).roundToInt()
+        if (showRulers) {
+            val rulerPx = with(density) { 18.dp.toPx() }
+            val grabPx = with(density) { 14.dp.toPx() }
+            fun docXAt(sx: Float) = (sx - viewportWidth / 2f - offsetX) / scale + latestProject.width / 2f
+            fun docYAt(sy: Float) = (sy - viewportHeight / 2f - offsetY) / scale + latestProject.height / 2f
+            fun scrX(dx: Float) = (dx - latestProject.width / 2f) * scale + viewportWidth / 2f + offsetX
+            fun scrY(dy: Float) = (dy - latestProject.height / 2f) * scale + viewportHeight / 2f + offsetY
+            // Ruler strips: drag out of one to add a guide, drag a guide's mark along it to move
+            // the guide, and drag it off the image to remove it.
+            for (top in listOf(true, false)) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .then(if (top) Modifier.fillMaxWidth().height(18.dp) else Modifier.fillMaxHeight().width(18.dp))
+                        .pointerInput(top) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                rulerDragging = true
+                                // On the top ruler: vertical guides' marks (x); on the left: horizontal ones (y).
+                                val along = if (top) down.position.x else down.position.y
+                                val marks = if (top) latestGuidesX.map { scrX(it) } else latestGuidesY.map { scrY(it) }
+                                val hit = marks.indices.minByOrNull { kotlin.math.abs(marks[it] - along) }?.takeIf { kotlin.math.abs(marks[it] - along) <= grabPx }
+                                // Moving an existing guide keeps its axis; a new one runs along the ruler.
+                                val vertical = if (hit != null) top else !top
+                                var value: Float? = null
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    ch.consume()
+                                    if (!ch.pressed) break
+                                    val pos = ch.position
+                                    value = if (vertical) docXAt(pos.x) else docYAt(pos.y)
+                                    rulerDrag = vertical to value
+                                }
+                                rulerDrag = null
+                                rulerDragging = false
+                                val xs = latestGuidesX.toMutableList(); val ys = latestGuidesY.toMutableList()
+                                if (hit != null) { if (vertical) xs.removeAt(hit) else ys.removeAt(hit) }
+                                val v = value
+                                val inside = v != null && v >= 0f && v <= (if (vertical) latestProject.width else latestProject.height).toFloat()
+                                if (v != null && inside) { if (vertical) xs.add(v) else ys.add(v) }
+                                if (hit != null || (v != null && inside)) latestOnGuidesChange?.invoke(xs, ys)
+                            }
+                        }
+                        .testTag(if (top) "ruler_top" else "ruler_left")
+                )
+            }
+            Canvas(Modifier.fillMaxSize()) {
+                val bg = Color(0xE6181A22)
+                drawRect(bg, size = androidx.compose.ui.geometry.Size(size.width, rulerPx))
+                drawRect(bg, size = androidx.compose.ui.geometry.Size(rulerPx, size.height))
+                // Tick spacing: a "nice" document step at least ~48 dp apart on screen.
+                val minStep = with(density) { 48.dp.toPx() } / scale.coerceAtLeast(0.0001f)
+                val nice = floatArrayOf(1f, 2f, 5f, 10f, 20f, 25f, 50f, 100f, 200f, 250f, 500f, 1000f, 2000f, 5000f, 10000f)
+                val step = nice.firstOrNull { it >= minStep } ?: 10000f
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.LTGRAY; textSize = with(density) { 9.sp.toPx() }
+                }
+                val tick = Color(0xFF9CA3AF)
+                val nc = drawContext.canvas.nativeCanvas
+                var v = kotlin.math.floor(docXAt(rulerPx) / step) * step
+                while (scrX(v) < size.width) {
+                    val x = scrX(v)
+                    if (x >= rulerPx) {
+                        drawLine(tick, Offset(x, rulerPx * 0.35f), Offset(x, rulerPx), strokeWidth = 1f)
+                        nc.drawText(v.toInt().toString(), x + 2f, rulerPx * 0.55f, paint)
+                        for (k in 1..4) { val xm = scrX(v + step * k / 5f); if (xm < size.width) drawLine(tick, Offset(xm, rulerPx * 0.75f), Offset(xm, rulerPx), strokeWidth = 1f) }
+                    }
+                    v += step
+                }
+                var w = kotlin.math.floor(docYAt(rulerPx) / step) * step
+                while (scrY(w) < size.height) {
+                    val y = scrY(w)
+                    if (y >= rulerPx) {
+                        drawLine(tick, Offset(rulerPx * 0.35f, y), Offset(rulerPx, y), strokeWidth = 1f)
+                        nc.save(); nc.rotate(-90f, rulerPx * 0.55f, y - 2f)
+                        nc.drawText(w.toInt().toString(), rulerPx * 0.55f, y - 2f, paint)
+                        nc.restore()
+                        for (k in 1..4) { val ym = scrY(w + step * k / 5f); if (ym < size.height) drawLine(tick, Offset(rulerPx * 0.75f, ym), Offset(rulerPx, ym), strokeWidth = 1f) }
+                    }
+                    w += step
+                }
+                // Guide marks on the rulers.
+                val mark = Color(0xFF22D3EE)
+                guidesX.forEach { gxv -> val x = scrX(gxv); if (x > rulerPx) drawRect(mark, topLeft = Offset(x - 3f, 0f), size = androidx.compose.ui.geometry.Size(6f, rulerPx)) }
+                guidesY.forEach { gyv -> val y = scrY(gyv); if (y > rulerPx) drawRect(mark, topLeft = Offset(0f, y - 3f), size = androidx.compose.ui.geometry.Size(rulerPx, 6f)) }
+                drawRect(Color(0xFF111217), size = androidx.compose.ui.geometry.Size(rulerPx, rulerPx))
+            }
+        }
+
         var zoomRecentlyChanged by remember { mutableStateOf(false) }
         LaunchedEffect(zoomPercent) {
             zoomRecentlyChanged = true

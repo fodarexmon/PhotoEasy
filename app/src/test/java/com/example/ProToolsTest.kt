@@ -846,6 +846,154 @@ class ProToolsTest {
         assertEquals(cfg.copy(strokeEnabled = true, strokeWidth = 12f), loaded.shapeConfig)
     }
 
+    // ---------------------------------------------------------------- RAW (DNG)
+
+    /** Minimal little-endian DNG: one 16-bit RGGB raw image, uncompressed or lossless JPEG. */
+    private fun dng(raw: IntArray, w: Int, h: Int, lj92: Boolean, neutral: FloatArray): ByteArray {
+        val data: ByteArray = if (lj92) {
+            val o = java.io.ByteArrayOutputStream()
+            fun w8(v: Int) { o.write(v and 255) }
+            fun w16(v: Int) { w8(v shr 8); w8(v) }
+            w8(0xFF); w8(0xD8)
+            w8(0xFF); w8(0xC3); w16(11); w8(16); w16(h); w16(w); w8(1); w8(1); w8(0x11); w8(0)
+            w8(0xFF); w8(0xC4); w16(2 + 1 + 16 + 17); w8(0); for (l in 1..16) w8(if (l == 5) 17 else 0); for (sym in 0..16) w8(sym)
+            w8(0xFF); w8(0xDA); w16(8); w8(1); w8(1); w8(0); w8(1); w8(0); w8(0)
+            var acc = 0; var n = 0
+            fun put(v: Int, bits: Int) {
+                for (k in bits - 1 downTo 0) {
+                    acc = (acc shl 1) or ((v shr k) and 1); n++
+                    if (n == 8) { o.write(acc and 255); if (acc and 255 == 0xFF) o.write(0); acc = 0; n = 0 }
+                }
+            }
+            for (y in 0 until h) for (x in 0 until w) {
+                val i = y * w + x
+                val pred = if (x == 0 && y == 0) 1 shl 15 else if (y == 0) raw[i - 1] else if (x == 0) raw[i - w] else raw[i - 1]
+                val d = raw[i] - pred
+                val sz = if (d == 0) 0 else 32 - Integer.numberOfLeadingZeros(kotlin.math.abs(d))
+                put(sz, 5)
+                if (sz > 0) put(if (d < 0) d + (1 shl sz) - 1 else d, sz)
+            }
+            if (n > 0) put(0x7F, 8 - n)
+            w8(0xFF); w8(0xD9)
+            o.toByteArray()
+        } else ByteArray(w * h * 2).also { b -> for (i in raw.indices) { b[2 * i] = raw[i].toByte(); b[2 * i + 1] = (raw[i] shr 8).toByte() } }
+        // (tag, type, values); rationals as numerator, denominator pairs.
+        val e = listOf(
+            Triple(254, 4, intArrayOf(0)), Triple(256, 4, intArrayOf(w)), Triple(257, 4, intArrayOf(h)), Triple(258, 3, intArrayOf(16)),
+            Triple(259, 3, intArrayOf(if (lj92) 7 else 1)), Triple(262, 3, intArrayOf(32803)), Triple(273, 4, intArrayOf(8)),
+            Triple(277, 3, intArrayOf(1)), Triple(278, 4, intArrayOf(h)), Triple(279, 4, intArrayOf(data.size)),
+            Triple(33421, 3, intArrayOf(2, 2)), Triple(33422, 1, intArrayOf(0, 1, 1, 2)), Triple(50706, 1, intArrayOf(1, 4, 0, 0)),
+            Triple(50714, 4, intArrayOf(64)), Triple(50717, 4, intArrayOf(4095)),
+            Triple(50728, 5, neutral.flatMap { listOf((it * 10000).toInt(), 10000) }.toIntArray())
+        )
+        val out = java.io.ByteArrayOutputStream()
+        fun u16(v: Int) { out.write(v and 255); out.write((v shr 8) and 255) }
+        fun u32(v: Int) { u16(v and 0xFFFF); u16((v ushr 16) and 0xFFFF) }
+        val pad = data.size and 1
+        val ifd = 8 + data.size + pad
+        out.write('I'.code); out.write('I'.code); u16(42); u32(ifd)
+        out.write(data); if (pad == 1) out.write(0)
+        val extra = java.io.ByteArrayOutputStream()
+        val extraStart = ifd + 2 + e.size * 12 + 4
+        u16(e.size)
+        for ((tag, type, v) in e) {
+            val size = when (type) { 3 -> 2; 4, 5 -> 4; else -> 1 }
+            val count = if (type == 5) v.size / 2 else v.size
+            u16(tag); u16(type); u32(count)
+            val bytes = java.io.ByteArrayOutputStream()
+            v.forEach { x -> for (k in 0 until size) bytes.write((x shr (8 * k)) and 255) }
+            val bb = bytes.toByteArray()
+            if (bb.size <= 4) { out.write(bb); repeat(4 - bb.size) { out.write(0) } } else { u32(extraStart + extra.size()); extra.write(bb) }
+        }
+        u32(0); out.write(extra.toByteArray())
+        return out.toByteArray()
+    }
+
+    @Test
+    fun `dng raw photos are decoded and developed with the right colours`() {
+        val w = 64; val h = 48
+        val neutral = floatArrayOf(0.5f, 1f, 0.7f)
+        val raw = IntArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            val rgb = if (x < w / 2) floatArrayOf(0.6f, 0.05f, 0.05f) else floatArrayOf(0.3f, 0.3f, 0.3f)
+            val c = when { y % 2 == 0 && x % 2 == 0 -> 0; y % 2 == 1 && x % 2 == 1 -> 2; else -> 1 }
+            (64 + rgb[c] * neutral[c] * (4095 - 64)).toInt()
+        }
+        val plain = dng(raw, w, h, false, neutral); val packed = dng(raw, w, h, true, neutral)
+        assertTrue(com.example.engine.RawDecoder.isDng(plain) && com.example.engine.RawDecoder.isDng(packed))
+        assertFalse(com.example.engine.RawDecoder.isDng(ByteArray(64)))
+        val a = com.example.engine.RawDecoder.decode(plain); val b = com.example.engine.RawDecoder.decode(packed)
+        assertTrue("lossless JPEG decodes exactly", a.data.contentEquals(b.data))
+        for (half in listOf(false, true)) {
+            val (px, ow, oh) = com.example.engine.RawDecoder.develop(a, com.example.engine.RawDevelopOptions(highlights = 0f, shadows = 0f, contrast = 0f, saturation = 0f, halfSize = half))
+            val red = px[oh / 2 * ow + ow / 4]; val grey = px[oh / 2 * ow + ow * 3 / 4]
+            assertTrue("red ($half)", Color.red(red) > 3 * Color.green(red) && Color.red(red) > 150)
+            assertTrue("grey is neutral ($half)", kotlin.math.abs(Color.red(grey) - Color.green(grey)) < 6 && kotlin.math.abs(Color.blue(grey) - Color.green(grey)) < 6)
+        }
+        val (o6, w6, h6) = com.example.engine.RawDecoder.orient(Triple(IntArray(6) { it }, 3, 2), 6)
+        assertEquals(2, w6); assertEquals(3, h6); assertEquals(listOf(3, 0, 4, 1, 5, 2), o6.toList())
+    }
+
+    // ---------------------------------------------------------------- content-aware scale, puppet
+
+    @Test
+    fun `content aware scale keeps an object's shape and puppet pins hold`() {
+        val w = 600; val h = 300
+        val px = IntArray(w * h) { i ->
+            val x = i % w; val y = i / w; val dx = x - 200; val dy = y - 150
+            if (dx * dx + dy * dy < 3600) Color.rgb(220, 30, 30) else Color.rgb(60 + x / 6, 90 + y / 5, 160)
+        }
+        fun redWidth(img: IntArray, ww: Int) = (0 until ww).count { x -> val p = img[150 * ww + x]; Color.red(p) > 180 && Color.green(p) < 80 }
+        val narrow = com.example.engine.ContentAwareScale.scale(px, w, h, 420, h, null)
+        assertTrue("circle kept: ${redWidth(narrow, 420)}", kotlin.math.abs(redWidth(narrow, 420) - redWidth(px, w)) <= 6)
+        val wide = com.example.engine.ContentAwareScale.scale(px, w, h, 780, h, null)
+        assertTrue("enlarged: ${redWidth(wide, 780)}", kotlin.math.abs(redWidth(wide, 780) - redWidth(px, w)) <= 6)
+        val o = FloatArray(2)
+        val pins = listOf(com.example.engine.PuppetWarp.Pin(100f, 100f, 100f, 100f), com.example.engine.PuppetWarp.Pin(300f, 100f, 300f, 160f))
+        com.example.engine.PuppetWarp.map(300f, 100f, pins, true, out = o)
+        assertEquals(160f, o[1], 0.01f)
+        com.example.engine.PuppetWarp.map(105f, 100f, pins, true, out = o)
+        assertTrue("near the fixed pin stays: ${o[1]}", kotlin.math.abs(o[1] - 100f) < 6f)
+    }
+
+    // ---------------------------------------------------------------- export extras, guides, collage
+
+    @Test
+    fun `deband smooths stepped gradients and frames and watermarks are drawn`() {
+        val w = 256; val h = 64
+        // A gradient quantised to steps of 4 levels (banding).
+        val px = IntArray(w * h) { i -> val v = 60 + ((i % w) / 8) * 4 / 4 * 1; val q = (v / 4) * 4; Color.rgb(q, q, q) }
+        val rgba = com.example.engine.Deband.smooth(px, w, h)
+        fun maxStep(f: (Int) -> Float) = (1 until w).maxOf { x -> kotlin.math.abs(f(32 * w + x) - f(32 * w + x - 1)) }
+        val before = maxStep { Color.green(px[it]).toFloat() }
+        val after = maxStep { rgba[it * 4 + 1] * 255f }
+        assertTrue("steps smaller: $before -> $after", after < before * 0.6f)
+        val img = Bitmap.createBitmap(100, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val framed = com.example.engine.ExportDecor.frame(img, com.example.engine.ExportFrame.POLAROID, 5f)
+        assertEquals(110, framed.width); assertEquals(105, framed.height)
+        assertEquals(Color.WHITE, framed.getPixel(1, 1)); assertEquals(Color.RED, framed.getPixel(50, 40))
+        val marked = img.copy(Bitmap.Config.ARGB_8888, true)
+        com.example.engine.ExportDecor.watermark(marked, "PhotoEasy", com.example.engine.WatermarkPosition.CENTER, 15f, 1f)
+        assertTrue("watermark drawn", (0 until 100).any { x -> marked.getPixel(x, 42) != Color.RED })
+        val settings = com.example.engine.ExportSettings(displayP3 = true, deband = true, frame = com.example.engine.ExportFrame.WHITE, watermarkText = "x")
+        assertEquals(settings, com.example.engine.ExportSettings.fromJson(settings.toJson()).copy(fileName = settings.fileName))
+    }
+
+    @Test
+    fun `guides are saved with the project and collage cells keep equal gaps`() {
+        val repo = ProjectRepository(context)
+        val proj = Project(id = "guides_proj", name = "g", width = 400, height = 300, guidesX = listOf(100f, 250f), guidesY = listOf(75f))
+        runBlocking { assertTrue(repo.saveProject(proj)) }
+        val loaded = runBlocking { repo.getProjectById("guides_proj") }!!
+        assertEquals(listOf(100f, 250f), loaded.guidesX); assertEquals(listOf(75f), loaded.guidesY)
+        for (n in 1..9) assertTrue("templates for $n", com.example.engine.CollageTemplates.forCount(n).all { it.size == n.coerceAtLeast(1) })
+        val cells = com.example.engine.CollageTemplates.grid(2, 2)
+        val a = com.example.engine.CollageTemplates.cellRect(cells[0], 1000, 500, 0.02f)
+        val b = com.example.engine.CollageTemplates.cellRect(cells[1], 1000, 500, 0.02f)
+        assertEquals(10f, a[0], 0.01f); assertEquals(10f, b[2] - b[2] + (1000f - b[2]), 0.01f)
+        assertEquals("gap between = outer gap", 10f, b[0] - a[2], 0.01f)
+    }
+
     @Test
     fun `grain adds a fixed pattern that scales with the image`() {
         fun grained(size: Int): IntArray {

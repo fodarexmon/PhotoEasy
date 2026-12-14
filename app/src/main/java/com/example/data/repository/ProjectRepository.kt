@@ -210,6 +210,8 @@ class ProjectRepository(private val context: Context) {
                 put("name", project.name)
                 put("width", project.width)
                 put("height", project.height)
+                if (project.guidesX.isNotEmpty()) put("guidesX", JSONArray().apply { project.guidesX.forEach { put(it.toDouble()) } })
+                if (project.guidesY.isNotEmpty()) put("guidesY", JSONArray().apply { project.guidesY.forEach { put(it.toDouble()) } })
                 put("createdAt", project.createdAt)
                 put("updatedAt", project.updatedAt)
 
@@ -944,7 +946,9 @@ class ProjectRepository(private val context: Context) {
             height = obj.optInt("height", 1080),
             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
-            thumbnailPath = obj.optString("thumbnailPath", null)
+            thumbnailPath = obj.optString("thumbnailPath", null),
+            guidesX = obj.optJSONArray("guidesX")?.let { a -> (0 until a.length()).map { a.optDouble(it).toFloat() } } ?: emptyList(),
+            guidesY = obj.optJSONArray("guidesY")?.let { a -> (0 until a.length()).map { a.optDouble(it).toFloat() } } ?: emptyList()
         )
 
         val layersArray = obj.optJSONArray("layers")

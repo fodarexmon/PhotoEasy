@@ -60,7 +60,19 @@ data class ExportSettings(
     val destination: ExportDestination = ExportDestination.GALLERY,
     val shareAfter: Boolean = false,
     /** Base file name without extension (empty = project name). */
-    val fileName: String = ""
+    val fileName: String = "",
+    /** Colour space of the file: Display P3 is tagged with its ICC profile. */
+    val displayP3: Boolean = false,
+    /** PNG only: 16 bits per channel. */
+    val sixteenBit: Boolean = false,
+    /** Smooth banding in gradients (skies, studio backdrops) before writing. */
+    val deband: Boolean = false,
+    val frame: ExportFrame = ExportFrame.NONE,
+    val frameSize: Float = 4f,
+    val watermarkText: String = "",
+    val watermarkPosition: WatermarkPosition = WatermarkPosition.BOTTOM_RIGHT,
+    val watermarkSize: Float = 4f,
+    val watermarkOpacity: Float = 0.7f
 ) {
     fun toJson(): String = JSONObject().apply {
         put("format", format.name); put("quality", quality); put("sizeMode", sizeMode.name)
@@ -68,6 +80,10 @@ data class ExportSettings(
         put("jpegBg", jpegBackground); put("transparent", transparentBackground)
         put("metadata", metadata.name); put("scope", scope.name); put("destination", destination.name)
         put("share", shareAfter)
+        put("p3", displayP3); put("bits16", sixteenBit); put("deband", deband)
+        put("frame", frame.name); put("frameSize", frameSize.toDouble())
+        put("wmText", watermarkText); put("wmPos", watermarkPosition.name)
+        put("wmSize", watermarkSize.toDouble()); put("wmOpacity", watermarkOpacity.toDouble())
     }.toString()
 
     companion object {
@@ -92,7 +108,16 @@ data class ExportSettings(
                     // A selection export only makes sense right now; start from the whole image.
                     scope = en(ExportScope.values(), "scope", d.scope).let { if (it == ExportScope.SELECTION) ExportScope.WHOLE else it },
                     destination = en(ExportDestination.values(), "destination", d.destination),
-                    shareAfter = o.optBoolean("share", d.shareAfter)
+                    shareAfter = o.optBoolean("share", d.shareAfter),
+                    displayP3 = o.optBoolean("p3", d.displayP3),
+                    sixteenBit = o.optBoolean("bits16", d.sixteenBit),
+                    deband = o.optBoolean("deband", d.deband),
+                    frame = en(ExportFrame.values(), "frame", d.frame),
+                    frameSize = o.optDouble("frameSize", d.frameSize.toDouble()).toFloat().coerceIn(1f, 20f),
+                    watermarkText = o.optString("wmText", d.watermarkText),
+                    watermarkPosition = en(WatermarkPosition.values(), "wmPos", d.watermarkPosition),
+                    watermarkSize = o.optDouble("wmSize", d.watermarkSize.toDouble()).toFloat().coerceIn(1f, 20f),
+                    watermarkOpacity = o.optDouble("wmOpacity", d.watermarkOpacity.toDouble()).toFloat().coerceIn(0.05f, 1f)
                 )
             } catch (e: Exception) {
                 ExportSettings()

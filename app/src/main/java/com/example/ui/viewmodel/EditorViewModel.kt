@@ -87,6 +87,16 @@ enum class ActiveTool {
     SHAPES
 }
 
+/** The RAW (DNG) develop step shown before a RAW photo is imported. */
+data class RawDevelopUi(
+    val uri: Uri,
+    val asNewProject: Boolean,
+    val options: com.example.engine.RawDevelopOptions = com.example.engine.RawDevelopOptions(),
+    val preview: Bitmap? = null,
+    val busy: Boolean = true,
+    val info: String? = null
+)
+
 data class EditorUiState(
     val currentScreen: Screen = Screen.HOME,
     val projects: List<ProjectSummary> = emptyList(),
@@ -133,6 +143,15 @@ data class EditorUiState(
     /** The Pen's path being drawn, in document coordinates. */
     val penNodes: List<com.example.data.model.PathNode> = emptyList(),
     val penClosed: Boolean = false,
+    val rawDevelop: RawDevelopUi? = null,
+    /** Photos picked for a new collage (the layout dialog is shown while set). */
+    val collageUris: List<Uri> = emptyList(),
+    /** View aids: 0 none, 1 rule of thirds, 2 grid ([gridDivisions] cells on the short side). */
+    val gridMode: Int = 0,
+    val gridDivisions: Int = 8,
+    val showRulers: Boolean = false,
+    val showGuides: Boolean = true,
+    val snapToGuides: Boolean = true,
     val perspectiveHorizontal: Float = 0f,
     /** Transform tool: FREE, SKEW or DISTORT, reference point 0..8 and options. */
     val transformMode: String = "FREE",
@@ -381,6 +400,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.value = _uiState.value.copy(
             exportSettings = com.example.engine.ExportSettings.fromJson(prefs.getString("export_settings_v1", null))
         )
+        loadViewPrefs()
         val savedLang = prefs.getString("app_language", "auto") ?: "auto"
         _uiState.value = _uiState.value.copy(currentLanguage = savedLang)
         applyAppLocale(savedLang)
@@ -1289,9 +1309,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // --- Layer Operations ---
-    fun addImageFromUri(uri: Uri) {
+    fun addImageFromUri(uri: Uri, skipRaw: Boolean = false) {
         val proj = _uiState.value.currentProject ?: return
         viewModelScope.launch {
+            // RAW (DNG) photos are developed first.
+            if (!skipRaw && isRawUri(uri)) { openRawDevelop(uri, asNewProject = false); return@launch }
             _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_loading_photo))
             try {
                 val context = getApplication<Application>()
@@ -1343,8 +1365,178 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun importImageAsNewProject(uri: Uri) {
+    // ---------------------------------------------------------------- collage
+
+    fun startCollage(uris: List<Uri>) {
+        _uiState.value = _uiState.value.copy(collageUris = uris.take(9))
+    }
+
+    fun cancelCollage() {
+        _uiState.value = _uiState.value.copy(collageUris = emptyList())
+    }
+
+    /**
+     * A new project with the picked photos laid out in [cells] (fractions of the canvas): one
+     * editable layer per photo, cover-fitted into its cell, with [gap] spacing and [radius]
+     * rounded corners (fractions of the short side), on a [background] colour layer.
+     */
+    fun createCollage(cells: List<FloatArray>, aspect: Float, gap: Float, radius: Float, background: Int) {
+        val uris = _uiState.value.collageUris
+        if (uris.isEmpty()) return
+        _uiState.value = _uiState.value.copy(collageUris = emptyList(), isProcessing = true, statusMessage = tr(R.string.collage_creating))
         viewModelScope.launch {
+            try {
+                val context = getApplication<Application>()
+                val long = 2400
+                val w = if (aspect >= 1f) long else (long * aspect).toInt()
+                val h = if (aspect >= 1f) (long / aspect).toInt() else long
+                val proj = withContext(Dispatchers.IO) {
+                    val p = Project(name = tr(R.string.collage_name), width = w, height = h)
+                    p.layers.add(Layer(id = java.util.UUID.randomUUID().toString(), name = tr(R.string.layer_name_background), type = LayerType.COLOR_FILL, colorFillHex = background))
+                    for ((k, uri) in uris.withIndex()) {
+                        val cell = cells.getOrNull(k) ?: break
+                        val rc = com.example.engine.CollageTemplates.cellRect(cell, w, h, gap)
+                        val cw = kotlin.math.max(2, (rc[2] - rc[0]).toInt()); val ch = kotlin.math.max(2, (rc[3] - rc[1]).toInt())
+                        val photo = ImageProcessor.decodeSampledBitmapFromUriWithExif(context, uri, kotlin.math.max(cw, ch) * 2) ?: continue
+                        val tile = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+                        val src = com.example.engine.BackgroundOps.coverRect(photo.width, photo.height, cw, ch)
+                        val cv = Canvas(tile)
+                        val r = radius * kotlin.math.min(w, h)
+                        if (r > 0.5f) cv.clipPath(Path().apply { addRoundRect(android.graphics.RectF(0f, 0f, cw.toFloat(), ch.toFloat()), r, r, Path.Direction.CW) })
+                        cv.drawBitmap(
+                            photo, android.graphics.Rect(src[0].toInt(), src[1].toInt(), kotlin.math.ceil(src[2]).toInt().coerceAtMost(photo.width), kotlin.math.ceil(src[3]).toInt().coerceAtMost(photo.height)),
+                            android.graphics.Rect(0, 0, cw, ch), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+                        )
+                        photo.recycle()
+                        p.layers.add(Layer(
+                            id = java.util.UUID.randomUUID().toString(),
+                            name = tr(R.string.collage_photo, k + 1),
+                            type = LayerType.IMAGE,
+                            bitmap = tile,
+                            contentWidth = cw.toFloat(), contentHeight = ch.toFloat(),
+                            positionX = (rc[0] + rc[2]) / 2f - w / 2f,
+                            positionY = (rc[1] + rc[3]) / 2f - h / 2f
+                        ))
+                    }
+                    if (!repository.saveProject(p)) {
+                        repository.deleteProject(p.id)
+                        throw java.io.IOException("Save failed")
+                    }
+                    p
+                }
+                loadProjects()
+                openProject(proj)
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = null)
+            } catch (e: OutOfMemoryError) {
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.collage_failed))
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- RAW (DNG) develop
+
+    private var rawImage: com.example.engine.RawImage? = null
+    private var rawPreviewJob: kotlinx.coroutines.Job? = null
+
+    /** A DNG (TIFF with a DNG version), judged from the first 64 KB. */
+    private suspend fun isRawUri(uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        try {
+            getApplication<Application>().contentResolver.openInputStream(uri)?.use { s ->
+                val head = ByteArray(65536); var n = 0
+                while (n < head.size) { val r = s.read(head, n, head.size - n); if (r <= 0) break; n += r }
+                com.example.engine.RawDecoder.isDng(head.copyOf(n))
+            } ?: false
+        } catch (_: Throwable) { false }
+    }
+
+    private fun openRawDevelop(uri: Uri, asNewProject: Boolean) {
+        _uiState.value = _uiState.value.copy(rawDevelop = RawDevelopUi(uri, asNewProject), isProcessing = false)
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                } ?: throw java.io.IOException("Unreadable")
+                rawImage = withContext(Dispatchers.Default) { com.example.engine.RawDecoder.decode(bytes) }
+                renderRawPreview()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Not something our developer reads (lossy DNG, a new format): the system decoder.
+                rawImage = null
+                _uiState.value = _uiState.value.copy(rawDevelop = null, statusMessage = tr(R.string.raw_fallback_system))
+                if (asNewProject) importImageAsNewProject(uri, skipRaw = true) else addImageFromUri(uri, skipRaw = true)
+            }
+        }
+    }
+
+    private fun renderRawPreview() {
+        val img = rawImage ?: return
+        rawPreviewJob?.cancel()
+        rawPreviewJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(90)
+            val opts = _uiState.value.rawDevelop?.options ?: return@launch
+            _uiState.value.rawDevelop?.let { _uiState.value = _uiState.value.copy(rawDevelop = it.copy(busy = true)) }
+            val bmp = withContext(Dispatchers.Default) {
+                val (px, w, h) = com.example.engine.RawDecoder.develop(img, opts.copy(halfSize = true), 1280) { ensureActive() }
+                Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+            }
+            val (fw, fh) = com.example.engine.RawDecoder.outputSize(img, opts)
+            val st = _uiState.value.rawDevelop ?: return@launch
+            _uiState.value = _uiState.value.copy(rawDevelop = st.copy(preview = bmp, busy = false, info = "$fw × $fh"))
+        }
+    }
+
+    fun updateRawOptions(options: com.example.engine.RawDevelopOptions) {
+        val st = _uiState.value.rawDevelop ?: return
+        _uiState.value = _uiState.value.copy(rawDevelop = st.copy(options = options))
+        renderRawPreview()
+    }
+
+    fun cancelRawDevelop() {
+        rawPreviewJob?.cancel()
+        rawImage = null
+        _uiState.value = _uiState.value.copy(rawDevelop = null)
+    }
+
+    /** Develops at full quality, then imports the result like any photo. */
+    fun applyRawDevelop() {
+        val st = _uiState.value.rawDevelop ?: return
+        val img = rawImage ?: return
+        rawPreviewJob?.cancel()
+        _uiState.value = _uiState.value.copy(rawDevelop = st.copy(busy = true), isProcessing = true, statusMessage = tr(R.string.raw_developing))
+        viewModelScope.launch {
+            try {
+                val context = getApplication<Application>()
+                val file = withContext(Dispatchers.Default) {
+                    val (px, w, h) = com.example.engine.RawDecoder.develop(img, st.options, 8192) { ensureActive() }
+                    rawImage = null
+                    val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+                    val f = File(context.cacheDir, "raw_developed_${System.currentTimeMillis()}.png")
+                    try {
+                        java.io.FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    } finally { bmp.recycle() }
+                    f
+                }
+                _uiState.value = _uiState.value.copy(rawDevelop = null)
+                val u = Uri.fromFile(file)
+                if (st.asNewProject) importImageAsNewProject(u, skipRaw = true) else addImageFromUri(u, skipRaw = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                System.gc()
+                _uiState.value = _uiState.value.copy(rawDevelop = st.copy(busy = false), isProcessing = false, statusMessage = tr(R.string.raw_out_of_memory))
+            } catch (e: Throwable) {
+                _uiState.value = _uiState.value.copy(rawDevelop = null, isProcessing = false, statusMessage = tr(R.string.status_photo_load_failed))
+            }
+        }
+    }
+
+    fun importImageAsNewProject(uri: Uri, skipRaw: Boolean = false) {
+        viewModelScope.launch {
+            if (!skipRaw && isRawUri(uri)) { openRawDevelop(uri, asNewProject = true); return@launch }
             _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_importing_photo))
             try {
                 val context = getApplication<Application>()
@@ -1453,6 +1645,44 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun commitPendingHistory() {
         if (pendingTransactionSnapshot != null) saveHistoryState()
     }
+
+    // ---------------------------------------------------------------- grid, rulers, guides
+
+    private fun loadViewPrefs() {
+        _uiState.value = _uiState.value.copy(
+            gridMode = prefs.getInt("view_grid_mode", 0),
+            gridDivisions = prefs.getInt("view_grid_div", 8),
+            showRulers = prefs.getBoolean("view_rulers", false),
+            showGuides = prefs.getBoolean("view_guides", true),
+            snapToGuides = prefs.getBoolean("view_snap_guides", true)
+        )
+    }
+
+    fun setViewOptions(gridMode: Int, gridDivisions: Int, showRulers: Boolean, showGuides: Boolean, snapToGuides: Boolean) {
+        _uiState.value = _uiState.value.copy(
+            gridMode = gridMode.coerceIn(0, 2), gridDivisions = gridDivisions.coerceIn(2, 64),
+            showRulers = showRulers, showGuides = showGuides, snapToGuides = snapToGuides
+        )
+        prefs.edit().putInt("view_grid_mode", gridMode).putInt("view_grid_div", gridDivisions)
+            .putBoolean("view_rulers", showRulers).putBoolean("view_guides", showGuides).putBoolean("view_snap_guides", snapToGuides).apply()
+    }
+
+    /** Replaces the fixed guides (document px); kept with the project, outside undo. */
+    fun setGuides(xs: List<Float>, ys: List<Float>) {
+        val proj = _uiState.value.currentProject ?: return
+        proj.guidesX = xs.filter { it.isFinite() }.map { it.coerceIn(0f, proj.width.toFloat()) }.distinct().sorted()
+        proj.guidesY = ys.filter { it.isFinite() }.map { it.coerceIn(0f, proj.height.toFloat()) }.distinct().sorted()
+        proj.updatedAt = System.currentTimeMillis()
+        _uiState.value = _uiState.value.copy(currentProject = proj.copy(layers = ArrayList(proj.layers)), isProjectDirty = true, showGuides = true)
+        scheduleAutosave()
+    }
+
+    fun addCenterGuide(vertical: Boolean) {
+        val proj = _uiState.value.currentProject ?: return
+        if (vertical) setGuides(proj.guidesX + proj.width / 2f, proj.guidesY) else setGuides(proj.guidesX, proj.guidesY + proj.height / 2f)
+    }
+
+    fun clearGuides() = setGuides(emptyList(), emptyList())
 
     // ---------------------------------------------------------------- vector shapes & Pen
 
@@ -6156,6 +6386,148 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Puppet Warp: [pins] are (sourceX, sourceY, targetX, targetY) as fractions of the layer's
+     * image; the layer is bent around them (rigid or not) at full resolution.
+     */
+    fun applyPuppetWarp(pins: List<FloatArray>, rigid: Boolean) {
+        val proj = _uiState.value.currentProject ?: return
+        val layer = proj.layers.getOrNull(_uiState.value.selectedLayerIndex) ?: return
+        if (layer.isLocked || layer.type != LayerType.IMAGE || pins.isEmpty()) return
+        if (proEffectJob?.isActive == true) return
+        if (pendingTransactionSnapshot != null) saveHistoryState()
+        proEffectJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_warp_applying))
+            var src: Bitmap? = null
+            var out: Bitmap? = null
+            var historySaved = false
+            try {
+                src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                val sw = src!!.width.toFloat(); val sh = src!!.height.toFloat()
+                var left = 0f; var top = 0f
+                out = withContext(Dispatchers.Default) {
+                    val full = pins.map { com.example.engine.PuppetWarp.Pin(it[0] * sw, it[1] * sh, it[2] * sw, it[3] * sh) }
+                    val grid = 64
+                    val (verts, b) = com.example.engine.PuppetWarp.mesh(sw, sh, full, rigid, grid)
+                    left = kotlin.math.floor(b[0]); top = kotlin.math.floor(b[1])
+                    val ow = kotlin.math.max(1, kotlin.math.ceil(b[2] - left).toInt()); val oh = kotlin.math.max(1, kotlin.math.ceil(b[3] - top).toInt())
+                    require(ow <= 12000 && oh <= 12000) { "Too large" }
+                    for (k in verts.indices step 2) { verts[k] -= left; verts[k + 1] -= top }
+                    Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888).also { o ->
+                        Canvas(o).drawBitmapMesh(src!!, grid, grid, verts, 0, null, 0, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    }
+                }
+                val res = out!!
+                val kx = layer.intrinsicDocumentWidth() / sw
+                val ky = layer.intrinsicDocumentHeight() / sh
+                val dx = (left + res.width / 2f) - sw / 2f
+                val dy = (top + res.height / 2f) - sh / 2f
+                val vx = dx * kx * layer.scaleX; val vy = dy * ky * layer.scaleY
+                val r = Math.toRadians(layer.rotation.toDouble())
+                val shiftX = (vx * kotlin.math.cos(r) - vy * kotlin.math.sin(r)).toFloat()
+                val shiftY = (vx * kotlin.math.sin(r) + vy * kotlin.math.cos(r)).toFloat()
+                saveHistoryState()
+                historySaved = true
+                layer.ensureMaskAnchor()
+                if (!commitDestructiveBitmap(proj, layer, res, res.width * kx, res.height * ky, "puppet", keepBefore = true)) {
+                    throw java.io.IOException("Save failed")
+                }
+                layer.positionX += shiftX
+                layer.positionY += shiftY
+                layer.maskAnchor?.let { a -> layer.maskAnchor = a.copy(x = a.x + shiftX, y = a.y + shiftY) }
+                commitProjectMutation(statusMessage = tr(R.string.status_warp_applied), transformState = { it.copy(isProcessing = false) })
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false)
+                throw e
+            } catch (e: OutOfMemoryError) {
+                if (historySaved) rollbackToLastHistoryState()
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_effect_failed))
+            } finally {
+                val p = layer.bitmap
+                out?.let { if (it !== p && !it.isRecycled) it.recycle() }
+                src?.let { if (it !== p && !it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
+    /**
+     * Content-Aware Scale of the selected image layer to [widthPct] × [heightPct] (%): people,
+     * objects and (with [protectSubject]) the detected subject keep their shape. With
+     * [resizeCanvas] the canvas follows (for a photo filling it).
+     */
+    fun contentAwareScale(widthPct: Float, heightPct: Float, protectSubject: Boolean, resizeCanvas: Boolean) {
+        val proj = _uiState.value.currentProject ?: return
+        val layer = proj.layers.getOrNull(_uiState.value.selectedLayerIndex) ?: return
+        if (layer.isLocked || layer.type != LayerType.IMAGE) return
+        if (proEffectJob?.isActive == true) return
+        if (pendingTransactionSnapshot != null) saveHistoryState()
+        val pw = (widthPct / 100f).coerceIn(0.1f, 4f); val ph = (heightPct / 100f).coerceIn(0.1f, 4f)
+        proEffectJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_content_scaling))
+            var src: Bitmap? = null
+            var out: Bitmap? = null
+            var historySaved = false
+            try {
+                src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                val w = src!!.width; val h = src!!.height
+                val protect: FloatArray? = if (protectSubject) {
+                    val small = withContext(Dispatchers.Default) { ImageProcessor.scaleBitmapToMaxDimension(src!!, 512) }
+                    val m = try { com.example.engine.AiSubjectSegmenter.foregroundMask(small) } finally { if (small !== src && !small.isRecycled) small.recycle() }
+                    m?.let { mask ->
+                        withContext(Dispatchers.Default) {
+                            val mw = mask.width; val mh = mask.height
+                            val mp = IntArray(mw * mh); mask.getPixels(mp, 0, mw, 0, 0, mw, mh); mask.recycle()
+                            FloatArray(w * h) { i -> (mp[kotlin.math.min(mh - 1, (i / w) * mh / h) * mw + kotlin.math.min(mw - 1, (i % w) * mw / w)] ushr 24) / 255f }
+                        }
+                    }
+                } else null
+                val nw = kotlin.math.max(2, kotlin.math.round(w * pw).toInt()); val nh = kotlin.math.max(2, kotlin.math.round(h * ph).toInt())
+                out = withContext(Dispatchers.Default) {
+                    val px = IntArray(w * h); src!!.getPixels(px, 0, w, 0, 0, w, h)
+                    val r = com.example.engine.ContentAwareScale.scale(px, w, h, nw, nh, protect) { ensureActive() }
+                    Bitmap.createBitmap(r, nw, nh, Bitmap.Config.ARGB_8888)
+                }
+                saveHistoryState()
+                historySaved = true
+                layer.ensureMaskAnchor()
+                if (!commitDestructiveBitmap(proj, layer, out!!, layer.intrinsicDocumentWidth() * pw, layer.intrinsicDocumentHeight() * ph, "cas", keepBefore = true)) {
+                    throw java.io.IOException("Save failed")
+                }
+                commitProjectMutation(statusMessage = tr(R.string.status_content_scaled), transformState = { it.copy(isProcessing = false) })
+                if (resizeCanvas) {
+                    val oldW = proj.width; val oldH = proj.height
+                    val newW = kotlin.math.max(1, kotlin.math.round(oldW * pw).toInt()); val newH = kotlin.math.max(1, kotlin.math.round(oldH * ph).toInt())
+                    resizeCanvas(newW, newH, scaleContent = false)
+                    // The canvas grows / shrinks around the photo: keep the scaled layer centred in it.
+                    val sx = (newW - oldW) / 2f; val sy = (newH - oldH) / 2f
+                    layer.positionX += sx; layer.positionY += sy
+                    layer.maskAnchor?.let { a -> layer.maskAnchor = a.copy(x = a.x + sx, y = a.y + sy) }
+                    commitProjectMutation()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false)
+                throw e
+            } catch (e: OutOfMemoryError) {
+                if (historySaved) rollbackToLastHistoryState()
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_effect_failed))
+            } finally {
+                val p = layer.bitmap
+                out?.let { if (it !== p && !it.isRecycled) it.recycle() }
+                src?.let { if (it !== p && !it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
     /** Inverts the colours of the selected image layer's pixels (Ctrl+I); alpha is kept. */
     fun invertLayerColors() {
         val proj = _uiState.value.currentProject ?: return
@@ -7759,12 +8131,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         val (ow, oh) = E.outputSize(docW, docH, settings)
                         val sized = if (ow < img.width) E.resize(img, ow, oh, settings.sharpenOnResize).also { temps[it] = true } else img
-                        val enc = if (!alpha) E.flatten(sized, settings.jpegBackground).also { temps[it] = true } else sized
+                        val flat = if (!alpha) E.flatten(sized, settings.jpegBackground).also { temps[it] = true } else sized
+                        val enc = finishExportBitmap(flat, settings, alpha).also { temps[it] = true }
+                        // Frames make the file bigger than the picture.
+                        val fb = com.example.engine.ExportDecor.frameWidth(ow, oh, settings.frame, settings.frameSize)
+                        val fw = ow + 2 * fb
+                        val fh = oh + fb + if (settings.frame == com.example.engine.ExportFrame.POLAROID) fb * 4 else fb
                         val bytes = java.io.ByteArrayOutputStream()
                         E.encode(enc, settings.format, settings.quality, bytes)
-                        val total = E.estimateBytes(bytes.size().toLong(), enc.width, enc.height, ow, oh) * groups
+                        val total = E.estimateBytes(bytes.size().toLong(), enc.width, enc.height, fw, fh) * groups
                         val preview = if (settings.format.lossy) E.compressionPreview(enc, settings.format, settings.quality, 220, settings.jpegBackground) else null
-                        com.example.ui.components.ExportEstimate(ow, oh, total, preview, groups)
+                        com.example.ui.components.ExportEstimate(fw, fh, total, preview, groups)
                     } finally {
                         temps.keys.forEach { if (!it.isRecycled) it.recycle() }
                     }
@@ -7880,7 +8257,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         temps[sized] = true
                         progress(p0 + span * 0.7f)
                         // 4. JPEG has no transparency: flatten over the chosen colour.
-                        val final = if (!alpha) withContext(Dispatchers.Default) { E.flatten(sized, settings.jpegBackground) }.also { temps[it] = true } else sized
+                        val flat = if (!alpha) withContext(Dispatchers.Default) { E.flatten(sized, settings.jpegBackground) }.also { temps[it] = true } else sized
+                        // 4b. Frame, watermark, smooth gradients, colour space and bit depth.
+                        val final = withContext(Dispatchers.Default) { finishExportBitmap(flat, settings, alpha) }.also { temps[it] = true }
                         // 5. Encode, metadata, save.
                         val ok = withContext(Dispatchers.IO) { tmp.outputStream().use { E.encode(final, settings.format, settings.quality, it) } }
                         if (!ok) throw java.io.IOException("Encoding failed")
@@ -7922,6 +8301,39 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
+    }
+
+    /**
+     * Frame and watermark, then gradients smoothed (dithered back to 8 bits, or kept in a 16-bit
+     * PNG), then Display P3 when asked. Returns [src] itself when there is nothing to do.
+     */
+    private fun finishExportBitmap(src: Bitmap, s: com.example.engine.ExportSettings, alpha: Boolean): Bitmap {
+        var cur = src
+        if (s.frame != com.example.engine.ExportFrame.NONE) {
+            cur = com.example.engine.ExportDecor.frame(cur, s.frame, s.frameSize)
+            if (!alpha && s.frame == com.example.engine.ExportFrame.ROUNDED) {
+                // JPEG: the rounded corners show the background colour.
+                val f = com.example.engine.ExportEngine.flatten(cur, s.jpegBackground); if (cur !== src) cur.recycle(); cur = f
+            }
+        }
+        if (s.watermarkText.isNotBlank()) {
+            if (cur === src || !cur.isMutable) cur = cur.copy(Bitmap.Config.ARGB_8888, true)
+            com.example.engine.ExportDecor.watermark(cur, s.watermarkText, s.watermarkPosition, s.watermarkSize, s.watermarkOpacity)
+        }
+        val wants16 = s.sixteenBit && s.format == com.example.engine.ExportFormat.PNG && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+        if (s.deband || wants16) {
+            val w = cur.width; val h = cur.height
+            val px = IntArray(w * h); cur.getPixels(px, 0, w, 0, 0, w, h)
+            val rgba = if (s.deband) com.example.engine.Deband.smooth(px, w, h) else com.example.engine.Deband.toFloat(px)
+            val next = if (wants16) com.example.engine.Deband.toF16(rgba, w, h)
+                else Bitmap.createBitmap(com.example.engine.Deband.dither(rgba, w * h), w, h, Bitmap.Config.ARGB_8888)
+            if (next != null) { if (cur !== src) cur.recycle(); cur = next }
+        }
+        if (s.displayP3 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val p3 = com.example.engine.ExportDecor.toDisplayP3(cur)
+            if (p3 !== cur) { if (cur !== src) cur.recycle(); cur = p3 }
+        }
+        return cur
     }
 
     fun consumeExportResult() {

@@ -436,6 +436,7 @@ fun EditorScreen(
     // Edit > Fill (1) / Edit > Stroke (2) dialog for the selection, 0 = closed.
     var selectionFillStroke by remember { mutableIntStateOf(0) }
     var showRemoveBackground by remember { mutableStateOf(false) }
+    var showViewOptions by remember { mutableStateOf(false) }
     var showReplaceSky by remember { mutableStateOf(false) }
     var skyPhotoHarmonize by remember { mutableFloatStateOf(50f) }
     val bgPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
@@ -446,6 +447,8 @@ fun EditorScreen(
     }
     var showLiquify by remember { mutableStateOf(false) }
     var showWarp by remember { mutableStateOf(false) }
+    var showPuppet by remember { mutableStateOf(false) }
+    var showContentAware by remember { mutableStateOf(false) }
     var liquifyFaceTab by remember { mutableStateOf(false) }
     var showFrequencySeparation by remember { mutableStateOf(false) }
     var compareOriginal by remember { mutableStateOf(false) }
@@ -840,6 +843,11 @@ fun EditorScreen(
                             onClick = { showTopMenu = false; onOpenResizeDialog() }
                         )
                         DropdownMenuItem(
+                            text = { Text(stringResource(R.string.view_title)) },
+                            leadingIcon = { Icon(Icons.Default.GridOn, null) },
+                            onClick = { showTopMenu = false; showViewOptions = true }
+                        )
+                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.adj_smart_auto)) },
                             leadingIcon = { Icon(Icons.Default.AutoAwesome, null, tint = AmberAccent) },
                             onClick = { showTopMenu = false; onSmartAutoClick() }
@@ -1185,6 +1193,12 @@ fun EditorScreen(
                                 onModeChange = onTransformModeChange,
                                 onOpenWarp = if (layer.type == com.example.data.model.LayerType.IMAGE) ({
                                     if (viewModel.canWarpSelectedLayer() && viewModel.requireRasterized { showWarp = true }) showWarp = true
+                                }) else null,
+                                onOpenPuppet = if (layer.type == com.example.data.model.LayerType.IMAGE) ({
+                                    if (viewModel.canWarpSelectedLayer() && viewModel.requireRasterized { showPuppet = true }) showPuppet = true
+                                }) else null,
+                                onOpenContentAware = if (layer.type == com.example.data.model.LayerType.IMAGE) ({
+                                    if (viewModel.canWarpSelectedLayer() && viewModel.requireRasterized { showContentAware = true }) showContentAware = true
                                 }) else null,
                                 pivot = transformPivot,
                                 onPivotChange = onTransformPivotChange,
@@ -1545,6 +1559,14 @@ fun EditorScreen(
                             isPenMode = uiState.shapeStyle.kind == com.example.data.model.ShapeKind.PATH,
                             onShapeDrag = { a, b, ph -> viewModel.shapeDrag(a, b, ph) },
                             onPenGesture = { a, b, ph, r -> viewModel.penGesture(a, b, ph, r) },
+                            gridMode = uiState.gridMode,
+                            gridDivisions = uiState.gridDivisions,
+                            showRulers = uiState.showRulers,
+                            showGuides = uiState.showGuides,
+                            snapToGuides = uiState.snapToGuides,
+                            guidesX = project.guidesX,
+                            guidesY = project.guidesY,
+                            onGuidesChange = { xs, ys -> viewModel.setGuides(xs, ys) },
                             onShapeEdited = onShapeEdited,
                             onMoveSelection = onMoveSelection,
                             isQuickMaskView = isQuickMaskView,
@@ -1679,6 +1701,14 @@ fun EditorScreen(
                             isPenMode = uiState.shapeStyle.kind == com.example.data.model.ShapeKind.PATH,
                             onShapeDrag = { a, b, ph -> viewModel.shapeDrag(a, b, ph) },
                             onPenGesture = { a, b, ph, r -> viewModel.penGesture(a, b, ph, r) },
+                            gridMode = uiState.gridMode,
+                            gridDivisions = uiState.gridDivisions,
+                            showRulers = uiState.showRulers,
+                            showGuides = uiState.showGuides,
+                            snapToGuides = uiState.snapToGuides,
+                            guidesX = project.guidesX,
+                            guidesY = project.guidesY,
+                            onGuidesChange = { xs, ys -> viewModel.setGuides(xs, ys) },
                             onShapeEdited = onShapeEdited,
                             onMoveSelection = onMoveSelection,
                             isQuickMaskView = isQuickMaskView,
@@ -1915,6 +1945,21 @@ fun EditorScreen(
         }
     }
 
+    if (showViewOptions) {
+        com.example.ui.components.ViewOptionsDialog(
+            gridMode = uiState.gridMode,
+            gridDivisions = uiState.gridDivisions,
+            showRulers = uiState.showRulers,
+            showGuides = uiState.showGuides,
+            snapToGuides = uiState.snapToGuides,
+            guideCount = project.guidesX.size + project.guidesY.size,
+            onChange = { m, d, r, g, s -> viewModel.setViewOptions(m, d, r, g, s) },
+            onAddGuide = { viewModel.addCenterGuide(it) },
+            onClearGuides = { viewModel.clearGuides() },
+            onDismiss = { showViewOptions = false }
+        )
+    }
+
     if (showRemoveBackground) {
         com.example.ui.components.RemoveBackgroundDialog(
             onDismiss = { showRemoveBackground = false },
@@ -1987,6 +2032,24 @@ fun EditorScreen(
                 onApply = { mesh -> showWarp = false; viewModel.applyWarp(mesh) }
             )
         }
+    }
+
+    if (showPuppet) {
+        val pLayer = project.layers.getOrNull(selectedLayerIndex)
+        val pSource = pLayer?.bitmap?.takeIf { !it.isRecycled && pLayer.type == com.example.data.model.LayerType.IMAGE }
+        if (pSource == null) showPuppet = false
+        else com.example.ui.components.PuppetWarpDialog(
+            source = pSource,
+            onDismiss = { showPuppet = false },
+            onApply = { pins, rigid -> showPuppet = false; viewModel.applyPuppetWarp(pins, rigid) }
+        )
+    }
+
+    if (showContentAware) {
+        com.example.ui.components.ContentAwareScaleDialog(
+            onDismiss = { showContentAware = false },
+            onApply = { w, h, protect, canvas -> showContentAware = false; viewModel.contentAwareScale(w, h, protect, canvas) }
+        )
     }
 
     uiState.makeupSource?.let { mkSource ->

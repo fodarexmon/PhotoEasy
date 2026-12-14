@@ -275,8 +275,10 @@ object SkyEngine {
                     val sv = hash(x, y, seed + 101)
                     if (sv > 0.9985f) { val s = (sv - 0.9985f) / 0.0015f; r += s; g += s; b += s * 0.95f }
                 }
-                out[y * w + x] = (0xFF shl 24) or ((r * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or
-                    ((g * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or (b * 255f + 0.5f).toInt().coerceIn(0, 255)
+                // Dithered: smooth sky gradients without banding.
+                val d = (hash(x, y, seed + 55) - hash(x + 7, y + 3, seed + 56)) * 0.5f
+                out[y * w + x] = (0xFF shl 24) or ((r * 255f + 0.5f + d).toInt().coerceIn(0, 255) shl 16) or
+                    ((g * 255f + 0.5f + d).toInt().coerceIn(0, 255) shl 8) or (b * 255f + 0.5f + d).toInt().coerceIn(0, 255)
             }
         }
         return out

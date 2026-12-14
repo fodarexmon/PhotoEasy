@@ -76,6 +76,8 @@ fun TransformPanel(
     onModeChange: (String) -> Unit = {},
     /** Opens Warp (grid and shapes) for the layer; null hides the button. */
     onOpenWarp: (() -> Unit)? = null,
+    onOpenPuppet: (() -> Unit)? = null,
+    onOpenContentAware: (() -> Unit)? = null,
     pivot: Int = 4,
     onPivotChange: (Int) -> Unit = {},
     fromCenter: Boolean = false,
@@ -153,6 +155,16 @@ fun TransformPanel(
                 onClick = onOpenWarp,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(bottom = 4.dp).testTag("btn_open_warp")
             ) { Text(stringResource(R.string.warp_open), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+        }
+        if (onOpenPuppet != null || onOpenContentAware != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                if (onOpenPuppet != null) OutlinedButton(onClick = onOpenPuppet, modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("btn_open_puppet")) {
+                    Text(stringResource(R.string.puppet_title), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                if (onOpenContentAware != null) OutlinedButton(onClick = onOpenContentAware, modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("btn_open_cas")) {
+                    Text(stringResource(R.string.cas_title), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
         if (mode == "DISTORT") {
             Text(

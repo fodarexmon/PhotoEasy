@@ -847,7 +847,10 @@ data class Project(
     var updatedAt: Long = System.currentTimeMillis(),
     val layers: MutableList<Layer> = mutableListOf(),
     var thumbnailPath: String? = null,
-    var renderRevision: Long = 0L
+    var renderRevision: Long = 0L,
+    /** Fixed guides: vertical lines at these x and horizontal lines at these y (document px). */
+    var guidesX: List<Float> = emptyList(),
+    var guidesY: List<Float> = emptyList()
 ) {
     fun markDirty() {
         renderRevision++

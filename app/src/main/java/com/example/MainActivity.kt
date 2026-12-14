@@ -82,6 +82,22 @@ class MainActivity : AppCompatActivity() {
                             crashReport.value = null
                         }
                     }
+                    if (uiState.collageUris.isNotEmpty()) {
+                        com.example.ui.components.CollageDialog(
+                            count = uiState.collageUris.size,
+                            onDismiss = { viewModel.cancelCollage() },
+                            onCreate = { cells, aspect, gap, radius, bg -> viewModel.createCollage(cells, aspect, gap, radius, bg) }
+                        )
+                    }
+                    // RAW (DNG) photos are developed before they are imported.
+                    uiState.rawDevelop?.let { raw ->
+                        com.example.ui.components.RawDevelopDialog(
+                            state = raw,
+                            onOptions = { viewModel.updateRawOptions(it) },
+                            onApply = { viewModel.applyRawDevelop() },
+                            onCancel = { viewModel.cancelRawDevelop() }
+                        )
+                    }
                     when (uiState.currentScreen) {
                         Screen.HOME -> {
                             HomeScreen(
@@ -99,6 +115,7 @@ class MainActivity : AppCompatActivity() {
                                 onImportImageUri = { uri ->
                                     viewModel.importImageAsNewProject(uri)
                                 },
+                                onCreateCollage = { viewModel.startCollage(it) },
                                 onOpenSampleProject = { viewModel.openSampleProject() },
                                 onDeleteProject = { viewModel.deleteProject(it) },
                                 onDeleteProjects = { viewModel.deleteProjects(it) },

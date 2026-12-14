@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import kotlin.math.roundToInt
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -237,6 +238,52 @@ fun ExportDialog(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    // Colour & quality
+                    Section(stringResource(R.string.export_color_section)) {
+                        SwitchRow(stringResource(R.string.export_p3), stringResource(R.string.export_p3_desc), s.displayP3, tag = "switch_export_p3") { set(s.copy(displayP3 = it)) }
+                        if (s.format == com.example.engine.ExportFormat.PNG) {
+                            SwitchRow(stringResource(R.string.export_16bit), stringResource(R.string.export_16bit_desc), s.sixteenBit, tag = "switch_export_16bit") { set(s.copy(sixteenBit = it)) }
+                        }
+                        SwitchRow(stringResource(R.string.export_deband), stringResource(R.string.export_deband_desc), s.deband, tag = "switch_export_deband") { set(s.copy(deband = it)) }
+                    }
+
+                    // Frame & watermark
+                    Section(stringResource(R.string.export_frame)) {
+                        ChipRow {
+                            listOf(
+                                com.example.engine.ExportFrame.NONE to R.string.frame_none, com.example.engine.ExportFrame.THIN_WHITE to R.string.frame_thin,
+                                com.example.engine.ExportFrame.WHITE to R.string.frame_white, com.example.engine.ExportFrame.BLACK to R.string.frame_black,
+                                com.example.engine.ExportFrame.POLAROID to R.string.frame_polaroid, com.example.engine.ExportFrame.ROUNDED to R.string.frame_rounded,
+                                com.example.engine.ExportFrame.SHADOW to R.string.frame_shadow
+                            ).forEach { (f, label) -> Chip(stringResource(label), s.frame == f) { set(s.copy(frame = f)) } }
+                        }
+                        if (s.frame != com.example.engine.ExportFrame.NONE && s.frame != com.example.engine.ExportFrame.THIN_WHITE) {
+                            Text(stringResource(R.string.frame_size, s.frameSize.roundToInt()), color = Color.LightGray, fontSize = 12.sp)
+                            Slider(value = s.frameSize, onValueChange = { set(s.copy(frameSize = it)) }, valueRange = 1f..15f, modifier = Modifier.testTag("slider_frame_size"))
+                        }
+                        var wm by remember { mutableStateOf(s.watermarkText) }
+                        OutlinedTextField(
+                            value = wm,
+                            onValueChange = { v -> wm = v.take(60); set(s.copy(watermarkText = wm)) },
+                            label = { Text(stringResource(R.string.watermark_text)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("field_watermark")
+                        )
+                        if (s.watermarkText.isNotBlank()) {
+                            ChipRow {
+                                listOf(
+                                    com.example.engine.WatermarkPosition.BOTTOM_RIGHT to R.string.wm_bottom_right, com.example.engine.WatermarkPosition.BOTTOM_LEFT to R.string.wm_bottom_left,
+                                    com.example.engine.WatermarkPosition.TOP_RIGHT to R.string.wm_top_right, com.example.engine.WatermarkPosition.TOP_LEFT to R.string.wm_top_left,
+                                    com.example.engine.WatermarkPosition.CENTER to R.string.wm_center, com.example.engine.WatermarkPosition.TILED to R.string.wm_tiled
+                                ).forEach { (p, label) -> Chip(stringResource(label), s.watermarkPosition == p) { set(s.copy(watermarkPosition = p)) } }
+                            }
+                            Text(stringResource(R.string.watermark_size, s.watermarkSize.roundToInt()), color = Color.LightGray, fontSize = 12.sp)
+                            Slider(value = s.watermarkSize, onValueChange = { set(s.copy(watermarkSize = it)) }, valueRange = 1f..15f)
+                            Text(stringResource(R.string.watermark_opacity, (s.watermarkOpacity * 100).roundToInt()), color = Color.LightGray, fontSize = 12.sp)
+                            Slider(value = s.watermarkOpacity, onValueChange = { set(s.copy(watermarkOpacity = it)) }, valueRange = 0.1f..1f)
                         }
                     }
 
