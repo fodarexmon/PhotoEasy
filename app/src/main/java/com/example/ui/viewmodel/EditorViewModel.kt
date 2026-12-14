@@ -82,8 +82,20 @@ enum class ActiveTool {
     SELECTION,
     LAYERS,
     TEXT,
-    OBJECT_REMOVAL
+    OBJECT_REMOVAL,
+    /** Vector shapes and the Pen. */
+    SHAPES
 }
+
+/** The RAW (DNG) develop step shown before a RAW photo is imported. */
+data class RawDevelopUi(
+    val uri: Uri,
+    val asNewProject: Boolean,
+    val options: com.example.engine.RawDevelopOptions = com.example.engine.RawDevelopOptions(),
+    val preview: Bitmap? = null,
+    val busy: Boolean = true,
+    val info: String? = null
+)
 
 data class EditorUiState(
     val currentScreen: Screen = Screen.HOME,
@@ -126,6 +138,20 @@ data class EditorUiState(
     val perspectiveVertical: Float = 0f,
     /** What fills the parts of a perspective crop outside the photo: 0 transparent, 1 white, 2 extended edges. */
     val perspectiveFill: Int = 0,
+    /** Shapes tool: the kind drawn by a drag (PATH = the Pen) and the look of new shapes. */
+    val shapeStyle: com.example.data.model.ShapeConfig = com.example.data.model.ShapeConfig(),
+    /** The Pen's path being drawn, in document coordinates. */
+    val penNodes: List<com.example.data.model.PathNode> = emptyList(),
+    val penClosed: Boolean = false,
+    val rawDevelop: RawDevelopUi? = null,
+    /** Photos picked for a new collage (the layout dialog is shown while set). */
+    val collageUris: List<Uri> = emptyList(),
+    /** View aids: 0 none, 1 rule of thirds, 2 grid ([gridDivisions] cells on the short side). */
+    val gridMode: Int = 0,
+    val gridDivisions: Int = 8,
+    val showRulers: Boolean = false,
+    val showGuides: Boolean = true,
+    val snapToGuides: Boolean = true,
     val perspectiveHorizontal: Float = 0f,
     /** Transform tool: FREE, SKEW or DISTORT, reference point 0..8 and options. */
     val transformMode: String = "FREE",
@@ -374,6 +400,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.value = _uiState.value.copy(
             exportSettings = com.example.engine.ExportSettings.fromJson(prefs.getString("export_settings_v1", null))
         )
+        loadViewPrefs()
         val savedLang = prefs.getString("app_language", "auto") ?: "auto"
         _uiState.value = _uiState.value.copy(currentLanguage = savedLang)
         applyAppLocale(savedLang)
@@ -1282,9 +1309,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // --- Layer Operations ---
-    fun addImageFromUri(uri: Uri) {
+    fun addImageFromUri(uri: Uri, skipRaw: Boolean = false) {
         val proj = _uiState.value.currentProject ?: return
         viewModelScope.launch {
+            // RAW (DNG) photos are developed first.
+            if (!skipRaw && isRawUri(uri)) { openRawDevelop(uri, asNewProject = false); return@launch }
             _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_loading_photo))
             try {
                 val context = getApplication<Application>()
@@ -1336,8 +1365,178 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun importImageAsNewProject(uri: Uri) {
+    // ---------------------------------------------------------------- collage
+
+    fun startCollage(uris: List<Uri>) {
+        _uiState.value = _uiState.value.copy(collageUris = uris.take(9))
+    }
+
+    fun cancelCollage() {
+        _uiState.value = _uiState.value.copy(collageUris = emptyList())
+    }
+
+    /**
+     * A new project with the picked photos laid out in [cells] (fractions of the canvas): one
+     * editable layer per photo, cover-fitted into its cell, with [gap] spacing and [radius]
+     * rounded corners (fractions of the short side), on a [background] colour layer.
+     */
+    fun createCollage(cells: List<FloatArray>, aspect: Float, gap: Float, radius: Float, background: Int) {
+        val uris = _uiState.value.collageUris
+        if (uris.isEmpty()) return
+        _uiState.value = _uiState.value.copy(collageUris = emptyList(), isProcessing = true, statusMessage = tr(R.string.collage_creating))
         viewModelScope.launch {
+            try {
+                val context = getApplication<Application>()
+                val long = 2400
+                val w = if (aspect >= 1f) long else (long * aspect).toInt()
+                val h = if (aspect >= 1f) (long / aspect).toInt() else long
+                val proj = withContext(Dispatchers.IO) {
+                    val p = Project(name = tr(R.string.collage_name), width = w, height = h)
+                    p.layers.add(Layer(id = java.util.UUID.randomUUID().toString(), name = tr(R.string.layer_name_background), type = LayerType.COLOR_FILL, colorFillHex = background))
+                    for ((k, uri) in uris.withIndex()) {
+                        val cell = cells.getOrNull(k) ?: break
+                        val rc = com.example.engine.CollageTemplates.cellRect(cell, w, h, gap)
+                        val cw = kotlin.math.max(2, (rc[2] - rc[0]).toInt()); val ch = kotlin.math.max(2, (rc[3] - rc[1]).toInt())
+                        val photo = ImageProcessor.decodeSampledBitmapFromUriWithExif(context, uri, kotlin.math.max(cw, ch) * 2) ?: continue
+                        val tile = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+                        val src = com.example.engine.BackgroundOps.coverRect(photo.width, photo.height, cw, ch)
+                        val cv = Canvas(tile)
+                        val r = radius * kotlin.math.min(w, h)
+                        if (r > 0.5f) cv.clipPath(Path().apply { addRoundRect(android.graphics.RectF(0f, 0f, cw.toFloat(), ch.toFloat()), r, r, Path.Direction.CW) })
+                        cv.drawBitmap(
+                            photo, android.graphics.Rect(src[0].toInt(), src[1].toInt(), kotlin.math.ceil(src[2]).toInt().coerceAtMost(photo.width), kotlin.math.ceil(src[3]).toInt().coerceAtMost(photo.height)),
+                            android.graphics.Rect(0, 0, cw, ch), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+                        )
+                        photo.recycle()
+                        p.layers.add(Layer(
+                            id = java.util.UUID.randomUUID().toString(),
+                            name = tr(R.string.collage_photo, k + 1),
+                            type = LayerType.IMAGE,
+                            bitmap = tile,
+                            contentWidth = cw.toFloat(), contentHeight = ch.toFloat(),
+                            positionX = (rc[0] + rc[2]) / 2f - w / 2f,
+                            positionY = (rc[1] + rc[3]) / 2f - h / 2f
+                        ))
+                    }
+                    if (!repository.saveProject(p)) {
+                        repository.deleteProject(p.id)
+                        throw java.io.IOException("Save failed")
+                    }
+                    p
+                }
+                loadProjects()
+                openProject(proj)
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = null)
+            } catch (e: OutOfMemoryError) {
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.collage_failed))
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- RAW (DNG) develop
+
+    private var rawImage: com.example.engine.RawImage? = null
+    private var rawPreviewJob: kotlinx.coroutines.Job? = null
+
+    /** A DNG (TIFF with a DNG version), judged from the first 64 KB. */
+    private suspend fun isRawUri(uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        try {
+            getApplication<Application>().contentResolver.openInputStream(uri)?.use { s ->
+                val head = ByteArray(65536); var n = 0
+                while (n < head.size) { val r = s.read(head, n, head.size - n); if (r <= 0) break; n += r }
+                com.example.engine.RawDecoder.isDng(head.copyOf(n))
+            } ?: false
+        } catch (_: Throwable) { false }
+    }
+
+    private fun openRawDevelop(uri: Uri, asNewProject: Boolean) {
+        _uiState.value = _uiState.value.copy(rawDevelop = RawDevelopUi(uri, asNewProject), isProcessing = false)
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                } ?: throw java.io.IOException("Unreadable")
+                rawImage = withContext(Dispatchers.Default) { com.example.engine.RawDecoder.decode(bytes) }
+                renderRawPreview()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Not something our developer reads (lossy DNG, a new format): the system decoder.
+                rawImage = null
+                _uiState.value = _uiState.value.copy(rawDevelop = null, statusMessage = tr(R.string.raw_fallback_system))
+                if (asNewProject) importImageAsNewProject(uri, skipRaw = true) else addImageFromUri(uri, skipRaw = true)
+            }
+        }
+    }
+
+    private fun renderRawPreview() {
+        val img = rawImage ?: return
+        rawPreviewJob?.cancel()
+        rawPreviewJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(90)
+            val opts = _uiState.value.rawDevelop?.options ?: return@launch
+            _uiState.value.rawDevelop?.let { _uiState.value = _uiState.value.copy(rawDevelop = it.copy(busy = true)) }
+            val bmp = withContext(Dispatchers.Default) {
+                val (px, w, h) = com.example.engine.RawDecoder.develop(img, opts.copy(halfSize = true), 1280) { ensureActive() }
+                Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+            }
+            val (fw, fh) = com.example.engine.RawDecoder.outputSize(img, opts)
+            val st = _uiState.value.rawDevelop ?: return@launch
+            _uiState.value = _uiState.value.copy(rawDevelop = st.copy(preview = bmp, busy = false, info = "$fw × $fh"))
+        }
+    }
+
+    fun updateRawOptions(options: com.example.engine.RawDevelopOptions) {
+        val st = _uiState.value.rawDevelop ?: return
+        _uiState.value = _uiState.value.copy(rawDevelop = st.copy(options = options))
+        renderRawPreview()
+    }
+
+    fun cancelRawDevelop() {
+        rawPreviewJob?.cancel()
+        rawImage = null
+        _uiState.value = _uiState.value.copy(rawDevelop = null)
+    }
+
+    /** Develops at full quality, then imports the result like any photo. */
+    fun applyRawDevelop() {
+        val st = _uiState.value.rawDevelop ?: return
+        val img = rawImage ?: return
+        rawPreviewJob?.cancel()
+        _uiState.value = _uiState.value.copy(rawDevelop = st.copy(busy = true), isProcessing = true, statusMessage = tr(R.string.raw_developing))
+        viewModelScope.launch {
+            try {
+                val context = getApplication<Application>()
+                val file = withContext(Dispatchers.Default) {
+                    val (px, w, h) = com.example.engine.RawDecoder.develop(img, st.options, 8192) { ensureActive() }
+                    rawImage = null
+                    val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+                    val f = File(context.cacheDir, "raw_developed_${System.currentTimeMillis()}.png")
+                    try {
+                        java.io.FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    } finally { bmp.recycle() }
+                    f
+                }
+                _uiState.value = _uiState.value.copy(rawDevelop = null)
+                val u = Uri.fromFile(file)
+                if (st.asNewProject) importImageAsNewProject(u, skipRaw = true) else addImageFromUri(u, skipRaw = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                System.gc()
+                _uiState.value = _uiState.value.copy(rawDevelop = st.copy(busy = false), isProcessing = false, statusMessage = tr(R.string.raw_out_of_memory))
+            } catch (e: Throwable) {
+                _uiState.value = _uiState.value.copy(rawDevelop = null, isProcessing = false, statusMessage = tr(R.string.status_photo_load_failed))
+            }
+        }
+    }
+
+    fun importImageAsNewProject(uri: Uri, skipRaw: Boolean = false) {
+        viewModelScope.launch {
+            if (!skipRaw && isRawUri(uri)) { openRawDevelop(uri, asNewProject = true); return@launch }
             _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_importing_photo))
             try {
                 val context = getApplication<Application>()
@@ -1445,6 +1644,289 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     /** Commits a live edit as one undo step; does nothing (no empty step) when nothing changed. */
     fun commitPendingHistory() {
         if (pendingTransactionSnapshot != null) saveHistoryState()
+    }
+
+    // ---------------------------------------------------------------- grid, rulers, guides
+
+    private fun loadViewPrefs() {
+        _uiState.value = _uiState.value.copy(
+            gridMode = prefs.getInt("view_grid_mode", 0),
+            gridDivisions = prefs.getInt("view_grid_div", 8),
+            showRulers = prefs.getBoolean("view_rulers", false),
+            showGuides = prefs.getBoolean("view_guides", true),
+            snapToGuides = prefs.getBoolean("view_snap_guides", true)
+        )
+    }
+
+    fun setViewOptions(gridMode: Int, gridDivisions: Int, showRulers: Boolean, showGuides: Boolean, snapToGuides: Boolean) {
+        _uiState.value = _uiState.value.copy(
+            gridMode = gridMode.coerceIn(0, 2), gridDivisions = gridDivisions.coerceIn(2, 64),
+            showRulers = showRulers, showGuides = showGuides, snapToGuides = snapToGuides
+        )
+        prefs.edit().putInt("view_grid_mode", gridMode).putInt("view_grid_div", gridDivisions)
+            .putBoolean("view_rulers", showRulers).putBoolean("view_guides", showGuides).putBoolean("view_snap_guides", snapToGuides).apply()
+    }
+
+    /** Replaces the fixed guides (document px); kept with the project, outside undo. */
+    fun setGuides(xs: List<Float>, ys: List<Float>) {
+        val proj = _uiState.value.currentProject ?: return
+        proj.guidesX = xs.filter { it.isFinite() }.map { it.coerceIn(0f, proj.width.toFloat()) }.distinct().sorted()
+        proj.guidesY = ys.filter { it.isFinite() }.map { it.coerceIn(0f, proj.height.toFloat()) }.distinct().sorted()
+        proj.updatedAt = System.currentTimeMillis()
+        _uiState.value = _uiState.value.copy(currentProject = proj.copy(layers = ArrayList(proj.layers)), isProjectDirty = true, showGuides = true)
+        scheduleAutosave()
+    }
+
+    fun addCenterGuide(vertical: Boolean) {
+        val proj = _uiState.value.currentProject ?: return
+        if (vertical) setGuides(proj.guidesX + proj.width / 2f, proj.guidesY) else setGuides(proj.guidesX, proj.guidesY + proj.height / 2f)
+    }
+
+    fun clearGuides() = setGuides(emptyList(), emptyList())
+
+    // ---------------------------------------------------------------- vector shapes & Pen
+
+    private var shapeDragId: String? = null
+    private var shapeStyleEditOpen = false
+
+    private fun selectedShapeLayer(): Layer? {
+        val st = _uiState.value
+        return st.currentProject?.layers?.getOrNull(st.selectedLayerIndex)?.takeIf { it.type == LayerType.SHAPE }
+    }
+
+    /** Publishes in-place layer changes without a new undo step (one is already recorded). */
+    private fun publishLive(proj: Project) {
+        proj.markDirty()
+        _uiState.value = _uiState.value.copy(
+            currentProject = proj.copy(layers = ArrayList(proj.layers)),
+            renderRevision = proj.renderRevision,
+            isProjectDirty = true
+        )
+        scheduleAutosave()
+    }
+
+    /** Kind of shape the next drag draws; on a selected shape layer, changes it too. */
+    fun setShapeKind(kind: com.example.data.model.ShapeKind) {
+        _uiState.value = _uiState.value.copy(shapeStyle = _uiState.value.shapeStyle.copy(kind = kind))
+        val layer = selectedShapeLayer() ?: return
+        if (kind == com.example.data.model.ShapeKind.PATH || layer.shapeConfig.kind == com.example.data.model.ShapeKind.PATH || layer.isLocked) return
+        saveHistoryState()
+        layer.shapeConfig = layer.shapeConfig.copy(kind = kind)
+        commitProjectMutation()
+    }
+
+    /**
+     * Fill, stroke and the kind's options, for new shapes and the selected shape layer. Live
+     * changes ([commit] false, e.g. a slider moving) share one undo step, closed by [commit].
+     */
+    fun updateShapeStyle(commit: Boolean, change: (com.example.data.model.ShapeConfig) -> com.example.data.model.ShapeConfig) {
+        val st = _uiState.value
+        val newStyle = change(st.shapeStyle)
+        _uiState.value = st.copy(shapeStyle = newStyle)
+        val proj = st.currentProject ?: return
+        val layer = selectedShapeLayer()
+        if (layer == null || layer.isLocked) { shapeStyleEditOpen = false; return }
+        if (!shapeStyleEditOpen) { saveHistoryState(); shapeStyleEditOpen = true }
+        val c = change(layer.shapeConfig)
+        // Only the look is shared; the layer keeps its own kind, box and outline.
+        layer.shapeConfig = layer.shapeConfig.copy(
+            fillEnabled = c.fillEnabled, fillColor = c.fillColor, strokeEnabled = c.strokeEnabled,
+            strokeColor = c.strokeColor, strokeWidth = c.strokeWidth, cornerRadius = c.cornerRadius,
+            sides = c.sides, innerRatio = c.innerRatio
+        )
+        if (commit) { shapeStyleEditOpen = false; commitProjectMutation() } else publishLive(proj)
+    }
+
+    /** Shapes tool drag (not the Pen): draws a new shape layer from [start] to [current]. */
+    fun shapeDrag(start: PointF, current: PointF, phase: StrokePhase) {
+        val st = _uiState.value
+        val proj = st.currentProject ?: return
+        val style = st.shapeStyle
+        fun place(layer: Layer, a: PointF, b: PointF) {
+            val line = style.kind == com.example.data.model.ShapeKind.LINE || style.kind == com.example.data.model.ShapeKind.ARROW
+            val minSide = if (line) 1f else 2f
+            val w = kotlin.math.abs(b.x - a.x).coerceAtLeast(minSide); val h = kotlin.math.abs(b.y - a.y).coerceAtLeast(minSide)
+            // Lines run from where the finger went down to where it is: flip when they rise.
+            val flip = line && ((b.x - a.x) * (b.y - a.y) < 0f)
+            layer.shapeConfig = layer.shapeConfig.copy(width = w, height = h, lineFlip = flip)
+            layer.positionX = (a.x + b.x) / 2f - proj.width / 2f
+            layer.positionY = (a.y + b.y) / 2f - proj.height / 2f
+            layer.scaleX = 1f; layer.scaleY = 1f; layer.rotation = 0f
+        }
+        when (phase) {
+            StrokePhase.START -> {
+                saveHistoryState()
+                val cfg = style.copy(nodes = emptyList(), lineFlip = false).let {
+                    if (it.kind == com.example.data.model.ShapeKind.PATH) it.copy(kind = com.example.data.model.ShapeKind.RECTANGLE) else it
+                }
+                val layer = Layer(
+                    id = java.util.UUID.randomUUID().toString(),
+                    name = uniqueLayerName(tr(shapeNameRes(cfg.kind)), proj),
+                    type = LayerType.SHAPE,
+                    shapeConfig = cfg
+                )
+                place(layer, start, start)
+                val insertAt = (st.selectedLayerIndex + 1).coerceIn(0, proj.layers.size)
+                layer.parentId = proj.layers.getOrNull(st.selectedLayerIndex)?.let { if (it.type == LayerType.GROUP) it.id else it.parentId }
+                proj.layers.add(insertAt, layer)
+                shapeDragId = layer.id
+                commitProjectMutation(selectedLayerIndex = insertAt)
+            }
+            StrokePhase.MOVE -> {
+                val layer = proj.layers.firstOrNull { it.id == shapeDragId } ?: return
+                place(layer, start, current)
+                publishLive(proj)
+            }
+            StrokePhase.END -> {
+                val layer = proj.layers.firstOrNull { it.id == shapeDragId } ?: return
+                shapeDragId = null
+                if (kotlin.math.hypot(current.x - start.x, current.y - start.y) < 6f) {
+                    // A tap: a shape of a pleasant default size, centred where tapped.
+                    val s = kotlin.math.min(proj.width, proj.height) * 0.3f
+                    val line = style.kind == com.example.data.model.ShapeKind.LINE || style.kind == com.example.data.model.ShapeKind.ARROW
+                    place(layer, PointF(start.x - s / 2f, start.y - (if (line) 0f else s / 2f)), PointF(start.x + s / 2f, start.y + (if (line) 0f else s / 2f)))
+                } else place(layer, start, current)
+                commitProjectMutation(statusMessage = tr(R.string.status_shape_added))
+            }
+        }
+    }
+
+    private fun shapeNameRes(kind: com.example.data.model.ShapeKind): Int = when (kind) {
+        com.example.data.model.ShapeKind.RECTANGLE -> R.string.shape_rectangle
+        com.example.data.model.ShapeKind.ROUNDED_RECT -> R.string.shape_rounded
+        com.example.data.model.ShapeKind.ELLIPSE -> R.string.shape_ellipse
+        com.example.data.model.ShapeKind.POLYGON -> R.string.shape_polygon
+        com.example.data.model.ShapeKind.STAR -> R.string.shape_star
+        com.example.data.model.ShapeKind.LINE -> R.string.shape_line
+        com.example.data.model.ShapeKind.ARROW -> R.string.shape_arrow
+        com.example.data.model.ShapeKind.HEART -> R.string.shape_heart
+        com.example.data.model.ShapeKind.PATH -> R.string.shape_path
+    }
+
+    private var penDragging = false
+
+    /**
+     * The Pen: a tap adds a corner anchor, a drag pulls smooth Bézier handles out of it, and a
+     * tap on the first anchor closes the path. [closeRadius] is how near counts, in document px.
+     */
+    fun penGesture(start: PointF, current: PointF, phase: StrokePhase, closeRadius: Float) {
+        val st = _uiState.value
+        when (phase) {
+            StrokePhase.START -> {
+                penDragging = false
+                val nodes = if (st.penClosed) emptyList() else st.penNodes
+                val first = nodes.firstOrNull()
+                if (first != null && nodes.size >= 2 && kotlin.math.hypot(start.x - first.x, start.y - first.y) <= closeRadius) {
+                    _uiState.value = st.copy(penClosed = true, statusMessage = tr(R.string.pen_closed))
+                    return
+                }
+                _uiState.value = st.copy(penNodes = nodes + com.example.data.model.PathNode(start.x, start.y), penClosed = false)
+            }
+            StrokePhase.MOVE -> {
+                if (st.penClosed) return
+                val last = st.penNodes.lastOrNull() ?: return
+                if (!penDragging && kotlin.math.hypot(current.x - last.x, current.y - last.y) < closeRadius * 0.3f) return
+                penDragging = true
+                // Symmetric handles: outgoing where the finger is, incoming mirrored.
+                val node = last.copy(outX = current.x, outY = current.y, inX = 2 * last.x - current.x, inY = 2 * last.y - current.y)
+                _uiState.value = st.copy(penNodes = st.penNodes.dropLast(1) + node)
+            }
+            StrokePhase.END -> penDragging = false
+        }
+    }
+
+    fun penUndoPoint() {
+        val st = _uiState.value
+        _uiState.value = if (st.penClosed) st.copy(penClosed = false) else st.copy(penNodes = st.penNodes.dropLast(1))
+    }
+
+    fun penClear() {
+        _uiState.value = _uiState.value.copy(penNodes = emptyList(), penClosed = false)
+    }
+
+    fun setPenClosed(closed: Boolean) {
+        val st = _uiState.value
+        if (st.penNodes.size < 3 && closed) return
+        _uiState.value = st.copy(penClosed = closed)
+    }
+
+    /** The Pen path (closed) becomes the selection, anti-aliased. */
+    fun penToSelection() {
+        val st = _uiState.value
+        val proj = st.currentProject ?: return
+        if (st.penNodes.size < 3) { _uiState.value = st.copy(statusMessage = tr(R.string.pen_needs_points)); return }
+        val nodes = st.penNodes
+        viewModelScope.launch {
+            val mask = withContext(Dispatchers.Default) {
+                SelectionEngine.createBlankMask(proj.width, proj.height).also { m ->
+                    val path = com.example.engine.ShapeRenderer.nodesPath(nodes, true)
+                    Canvas(m).drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL })
+                }
+            }
+            selectionMutex.withLock {
+                endTransientSelectionSessions()
+                rememberSelectionState()
+                publishSelection(mask)
+            }
+            _uiState.value = _uiState.value.copy(penNodes = emptyList(), penClosed = false, statusMessage = tr(R.string.pen_to_selection_done))
+        }
+    }
+
+    /** The Pen path becomes a vector shape layer (filled when closed, a stroke when open). */
+    fun penToShape() {
+        val st = _uiState.value
+        val proj = st.currentProject ?: return
+        if (st.penNodes.size < 2) { _uiState.value = st.copy(statusMessage = tr(R.string.pen_needs_points)); return }
+        val closed = st.penClosed && st.penNodes.size >= 3
+        var style = st.shapeStyle
+        if (!closed && !style.strokeEnabled) style = style.copy(strokeEnabled = true, strokeColor = style.fillColor)
+        val (cfg, topLeft) = com.example.engine.ShapeRenderer.fromPen(st.penNodes, closed, style)
+        saveHistoryState()
+        val layer = Layer(
+            id = java.util.UUID.randomUUID().toString(),
+            name = uniqueLayerName(tr(R.string.shape_path), proj),
+            type = LayerType.SHAPE,
+            shapeConfig = cfg,
+            positionX = topLeft[0] + cfg.width / 2f - proj.width / 2f,
+            positionY = topLeft[1] + cfg.height / 2f - proj.height / 2f
+        )
+        val insertAt = (st.selectedLayerIndex + 1).coerceIn(0, proj.layers.size)
+        layer.parentId = proj.layers.getOrNull(st.selectedLayerIndex)?.let { if (it.type == LayerType.GROUP) it.id else it.parentId }
+        proj.layers.add(insertAt, layer)
+        _uiState.value = _uiState.value.copy(penNodes = emptyList(), penClosed = false)
+        commitProjectMutation(selectedLayerIndex = insertAt, statusMessage = tr(R.string.status_shape_added))
+    }
+
+    /** A vector shape layer becomes ordinary pixels (for brushes and filters). */
+    fun rasterizeShapeLayer() {
+        val proj = _uiState.value.currentProject ?: return
+        val idx = _uiState.value.selectedLayerIndex
+        val layer = proj.layers.getOrNull(idx)?.takeIf { it.type == LayerType.SHAPE } ?: return
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true)
+            var full: Bitmap? = null
+            try {
+                val plain = layer.copy(maskBitmap = null, isMaskEnabled = false, opacity = 1f, blendMode = BlendModeType.NORMAL, style = com.example.data.model.LayerStyle())
+                full = com.example.engine.LayerRenderer.renderCompositeCanvas(getApplication(), listOf(plain), proj.width, proj.height, includeBackground = false, maxPreviewDimension = 4096)
+                saveHistoryState()
+                val wasTransform = Triple(layer.positionX, layer.positionY, layer.rotation)
+                layer.type = LayerType.IMAGE
+                layer.positionX = 0f; layer.positionY = 0f; layer.scaleX = 1f; layer.scaleY = 1f; layer.rotation = 0f
+                layer.skewX = 0f; layer.skewY = 0f; layer.distort = null
+                if (!commitDestructiveBitmap(proj, layer, full!!, proj.width.toFloat(), proj.height.toFloat(), "raster")) {
+                    layer.type = LayerType.SHAPE
+                    layer.positionX = wasTransform.first; layer.positionY = wasTransform.second; layer.rotation = wasTransform.third
+                    throw java.io.IOException("Save failed")
+                }
+                commitProjectMutation(statusMessage = tr(R.string.status_shape_rasterized), transformState = { it.copy(isProcessing = false) })
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_save_failed_storage))
+            } finally {
+                full?.let { if (!it.isRecycled) it.recycle() }
+            }
+        }
     }
 
     fun addTextLayer(text: String) {
@@ -1605,7 +2087,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
      */
     private fun selectionLookLayer(proj: Project, idx: Int): Layer? {
         val layer = proj.layers.getOrNull(idx) ?: return null
-        if (layer.type != LayerType.IMAGE && layer.type != LayerType.TEXT) return null
+        if (layer.type != LayerType.IMAGE && layer.type != LayerType.TEXT && layer.type != LayerType.SHAPE) return null
         val selection = _uiState.value.selectionMask?.takeIf { !it.isRecycled && SelectionEngine.hasSelection(it) } ?: return null
         val mask = documentSizedMask(selection, proj.width, proj.height).let { if (it === selection) it.copy(Bitmap.Config.ALPHA_8, true) else it }
         return Layer(
@@ -2047,7 +2529,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val (w, h) = when {
             layer.type == LayerType.ADJUSTMENT -> return null
             layer.bitmap != null || layer.contentWidth > 0f -> layer.intrinsicDocumentWidth() to layer.intrinsicDocumentHeight()
-            layer.type == LayerType.TEXT -> LayerRenderer.measureTextLayer(getApplication(), layer, proj.width.toFloat())
+            layer.type == LayerType.TEXT || layer.type == LayerType.SHAPE -> LayerRenderer.measureTextLayer(getApplication(), layer, proj.width.toFloat())
             else -> proj.width.toFloat() to proj.height.toFloat()
         }
         val m = Matrix().apply {
@@ -2902,7 +3384,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
                 // Apply Perspective Crop to all layers in the project
                 for (layer in proj.layers) {
-                    if (layer.type == LayerType.TEXT) {
+                    if (layer.type == LayerType.TEXT || layer.type == LayerType.SHAPE) {
                         // Text stays editable: move its anchor through the homography and scale by the local stretch.
                         val cx = oldW / 2f + layer.positionX
                         val cy = oldH / 2f + layer.positionY
@@ -5904,6 +6386,148 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Puppet Warp: [pins] are (sourceX, sourceY, targetX, targetY) as fractions of the layer's
+     * image; the layer is bent around them (rigid or not) at full resolution.
+     */
+    fun applyPuppetWarp(pins: List<FloatArray>, rigid: Boolean) {
+        val proj = _uiState.value.currentProject ?: return
+        val layer = proj.layers.getOrNull(_uiState.value.selectedLayerIndex) ?: return
+        if (layer.isLocked || layer.type != LayerType.IMAGE || pins.isEmpty()) return
+        if (proEffectJob?.isActive == true) return
+        if (pendingTransactionSnapshot != null) saveHistoryState()
+        proEffectJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_warp_applying))
+            var src: Bitmap? = null
+            var out: Bitmap? = null
+            var historySaved = false
+            try {
+                src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                val sw = src!!.width.toFloat(); val sh = src!!.height.toFloat()
+                var left = 0f; var top = 0f
+                out = withContext(Dispatchers.Default) {
+                    val full = pins.map { com.example.engine.PuppetWarp.Pin(it[0] * sw, it[1] * sh, it[2] * sw, it[3] * sh) }
+                    val grid = 64
+                    val (verts, b) = com.example.engine.PuppetWarp.mesh(sw, sh, full, rigid, grid)
+                    left = kotlin.math.floor(b[0]); top = kotlin.math.floor(b[1])
+                    val ow = kotlin.math.max(1, kotlin.math.ceil(b[2] - left).toInt()); val oh = kotlin.math.max(1, kotlin.math.ceil(b[3] - top).toInt())
+                    require(ow <= 12000 && oh <= 12000) { "Too large" }
+                    for (k in verts.indices step 2) { verts[k] -= left; verts[k + 1] -= top }
+                    Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888).also { o ->
+                        Canvas(o).drawBitmapMesh(src!!, grid, grid, verts, 0, null, 0, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+                    }
+                }
+                val res = out!!
+                val kx = layer.intrinsicDocumentWidth() / sw
+                val ky = layer.intrinsicDocumentHeight() / sh
+                val dx = (left + res.width / 2f) - sw / 2f
+                val dy = (top + res.height / 2f) - sh / 2f
+                val vx = dx * kx * layer.scaleX; val vy = dy * ky * layer.scaleY
+                val r = Math.toRadians(layer.rotation.toDouble())
+                val shiftX = (vx * kotlin.math.cos(r) - vy * kotlin.math.sin(r)).toFloat()
+                val shiftY = (vx * kotlin.math.sin(r) + vy * kotlin.math.cos(r)).toFloat()
+                saveHistoryState()
+                historySaved = true
+                layer.ensureMaskAnchor()
+                if (!commitDestructiveBitmap(proj, layer, res, res.width * kx, res.height * ky, "puppet", keepBefore = true)) {
+                    throw java.io.IOException("Save failed")
+                }
+                layer.positionX += shiftX
+                layer.positionY += shiftY
+                layer.maskAnchor?.let { a -> layer.maskAnchor = a.copy(x = a.x + shiftX, y = a.y + shiftY) }
+                commitProjectMutation(statusMessage = tr(R.string.status_warp_applied), transformState = { it.copy(isProcessing = false) })
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false)
+                throw e
+            } catch (e: OutOfMemoryError) {
+                if (historySaved) rollbackToLastHistoryState()
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_effect_failed))
+            } finally {
+                val p = layer.bitmap
+                out?.let { if (it !== p && !it.isRecycled) it.recycle() }
+                src?.let { if (it !== p && !it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
+    /**
+     * Content-Aware Scale of the selected image layer to [widthPct] × [heightPct] (%): people,
+     * objects and (with [protectSubject]) the detected subject keep their shape. With
+     * [resizeCanvas] the canvas follows (for a photo filling it).
+     */
+    fun contentAwareScale(widthPct: Float, heightPct: Float, protectSubject: Boolean, resizeCanvas: Boolean) {
+        val proj = _uiState.value.currentProject ?: return
+        val layer = proj.layers.getOrNull(_uiState.value.selectedLayerIndex) ?: return
+        if (layer.isLocked || layer.type != LayerType.IMAGE) return
+        if (proEffectJob?.isActive == true) return
+        if (pendingTransactionSnapshot != null) saveHistoryState()
+        val pw = (widthPct / 100f).coerceIn(0.1f, 4f); val ph = (heightPct / 100f).coerceIn(0.1f, 4f)
+        proEffectJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_content_scaling))
+            var src: Bitmap? = null
+            var out: Bitmap? = null
+            var historySaved = false
+            try {
+                src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Image unavailable")
+                val w = src!!.width; val h = src!!.height
+                val protect: FloatArray? = if (protectSubject) {
+                    val small = withContext(Dispatchers.Default) { ImageProcessor.scaleBitmapToMaxDimension(src!!, 512) }
+                    val m = try { com.example.engine.AiSubjectSegmenter.foregroundMask(small) } finally { if (small !== src && !small.isRecycled) small.recycle() }
+                    m?.let { mask ->
+                        withContext(Dispatchers.Default) {
+                            val mw = mask.width; val mh = mask.height
+                            val mp = IntArray(mw * mh); mask.getPixels(mp, 0, mw, 0, 0, mw, mh); mask.recycle()
+                            FloatArray(w * h) { i -> (mp[kotlin.math.min(mh - 1, (i / w) * mh / h) * mw + kotlin.math.min(mw - 1, (i % w) * mw / w)] ushr 24) / 255f }
+                        }
+                    }
+                } else null
+                val nw = kotlin.math.max(2, kotlin.math.round(w * pw).toInt()); val nh = kotlin.math.max(2, kotlin.math.round(h * ph).toInt())
+                out = withContext(Dispatchers.Default) {
+                    val px = IntArray(w * h); src!!.getPixels(px, 0, w, 0, 0, w, h)
+                    val r = com.example.engine.ContentAwareScale.scale(px, w, h, nw, nh, protect) { ensureActive() }
+                    Bitmap.createBitmap(r, nw, nh, Bitmap.Config.ARGB_8888)
+                }
+                saveHistoryState()
+                historySaved = true
+                layer.ensureMaskAnchor()
+                if (!commitDestructiveBitmap(proj, layer, out!!, layer.intrinsicDocumentWidth() * pw, layer.intrinsicDocumentHeight() * ph, "cas", keepBefore = true)) {
+                    throw java.io.IOException("Save failed")
+                }
+                commitProjectMutation(statusMessage = tr(R.string.status_content_scaled), transformState = { it.copy(isProcessing = false) })
+                if (resizeCanvas) {
+                    val oldW = proj.width; val oldH = proj.height
+                    val newW = kotlin.math.max(1, kotlin.math.round(oldW * pw).toInt()); val newH = kotlin.math.max(1, kotlin.math.round(oldH * ph).toInt())
+                    resizeCanvas(newW, newH, scaleContent = false)
+                    // The canvas grows / shrinks around the photo: keep the scaled layer centred in it.
+                    val sx = (newW - oldW) / 2f; val sy = (newH - oldH) / 2f
+                    layer.positionX += sx; layer.positionY += sy
+                    layer.maskAnchor?.let { a -> layer.maskAnchor = a.copy(x = a.x + sx, y = a.y + sy) }
+                    commitProjectMutation()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false)
+                throw e
+            } catch (e: OutOfMemoryError) {
+                if (historySaved) rollbackToLastHistoryState()
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                if (historySaved) rollbackToLastHistoryState()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_effect_failed))
+            } finally {
+                val p = layer.bitmap
+                out?.let { if (it !== p && !it.isRecycled) it.recycle() }
+                src?.let { if (it !== p && !it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
     /** Inverts the colours of the selected image layer's pixels (Ctrl+I); alpha is kept. */
     fun invertLayerColors() {
         val proj = _uiState.value.currentProject ?: return
@@ -6726,6 +7350,244 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
+     * Subject of the selected image layer as a document-sized ALPHA_8 mask (ML Kit, or the
+     * built-in estimate when it is unavailable) and whether the AI was used.
+     */
+    private suspend fun subjectDocumentMask(layer: Layer, proj: Project): Pair<Bitmap, Boolean> {
+        var src: Bitmap? = null
+        var work: Bitmap? = null
+        try {
+            src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Layer image unavailable")
+            work = withContext(Dispatchers.Default) { ImageProcessor.scaleBitmapToMaxDimension(src!!, 1024) }
+            val workLayer = workLayerFor(layer, work!!)
+            val aiMask = com.example.engine.AiSubjectSegmenter.foregroundMask(work!!)
+            val doc = withContext(Dispatchers.Default) {
+                val local = aiMask ?: SelectionEngine.selectSubject(work!!)
+                try { layerLocalMaskToDocument(local, workLayer, proj, base = null) } finally { if (!local.isRecycled) local.recycle() }
+            }
+            return doc to (aiMask != null)
+        } finally {
+            val p = layer.bitmap
+            work?.let { if (it !== p && it !== src && !it.isRecycled) it.recycle() }
+            src?.let { if (it !== p && !it.isRecycled) it.recycle() }
+        }
+    }
+
+    /**
+     * Remove Background (one tap): the selected image layer gets a mask that hides everything
+     * but its subject (non-destructive, editable like any mask), and [mode] puts something behind:
+     * 0 nothing (transparent), 1 a [color] fill layer, 2 the photo [imageUri] cover-fitted,
+     * 3 the layer's own background blurred by [blur] (0..100) without the subject's colours.
+     */
+    fun removeBackground(mode: Int, color: Int = Color.WHITE, blur: Float = 50f, imageUri: Uri? = null) {
+        val proj = _uiState.value.currentProject ?: return
+        val idx = _uiState.value.selectedLayerIndex
+        val layer = proj.layers.getOrNull(idx) ?: return
+        val reason = when {
+            layer.type != LayerType.IMAGE || layer.bitmap == null -> R.string.retouch_needs_image_layer
+            layer.isLocked -> R.string.status_layer_locked
+            mode == 2 && imageUri == null -> R.string.status_photo_load_failed
+            else -> null
+        }
+        if (reason != null) { _uiState.value = _uiState.value.copy(statusMessage = tr(reason)); return }
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_removing_background))
+            var bgBitmap: Bitmap? = null
+            try {
+                val (docMask, usedAi) = subjectDocumentMask(layer, proj)
+                val context = getApplication<Application>()
+                val bgLayer: Layer? = when (mode) {
+                    1 -> Layer(
+                        id = java.util.UUID.randomUUID().toString(), name = uniqueLayerName(tr(R.string.layer_name_bg_color), proj),
+                        type = LayerType.COLOR_FILL, colorFillHex = color
+                    )
+                    2 -> {
+                        val photo = withContext(Dispatchers.IO) { ImageProcessor.decodeSampledBitmapFromUriWithExif(context, imageUri!!, 2048) }
+                            ?: throw java.io.IOException("Photo unavailable")
+                        bgBitmap = withContext(Dispatchers.Default) { coverFit(photo, proj.width, proj.height, 2048, 0.5f).also { if (it !== photo) photo.recycle() } }
+                        Layer(id = java.util.UUID.randomUUID().toString(), name = uniqueLayerName(tr(R.string.layer_name_bg_image), proj), type = LayerType.IMAGE)
+                    }
+                    3 -> {
+                        val plain = layer.copy(maskBitmap = null, isMaskEnabled = false)
+                        val render = com.example.engine.LayerRenderer.renderCompositeCanvas(
+                            context, listOf(plain), proj.width, proj.height, includeBackground = false, maxPreviewDimension = 1600
+                        )
+                        bgBitmap = withContext(Dispatchers.Default) {
+                            val w = render.width; val h = render.height
+                            val px = IntArray(w * h); render.getPixels(px, 0, w, 0, 0, w, h)
+                            render.recycle()
+                            val m = Bitmap.createScaledBitmap(docMask, w, h, true)
+                            val subject = SelectionEngine.alphaBytesPacked(m)
+                            if (m !== docMask) m.recycle()
+                            val radius = (0.002f + 0.03f * (blur / 100f).coerceIn(0f, 1f)) * kotlin.math.max(w, h)
+                            val out = com.example.engine.BackgroundOps.blurBehind(px, w, h, subject, radius) { ensureActive() }
+                            Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+                        }
+                        Layer(id = java.util.UUID.randomUUID().toString(), name = uniqueLayerName(tr(R.string.layer_name_bg_blur), proj), type = LayerType.IMAGE)
+                    }
+                    else -> null
+                }
+                bgLayer?.parentId = layer.parentId
+                if (bgLayer != null && bgBitmap != null) {
+                    if (!commitDestructiveBitmap(proj, bgLayer, bgBitmap!!, proj.width.toFloat(), proj.height.toFloat(), "bg")) {
+                        throw java.io.IOException("Save failed")
+                    }
+                }
+                saveHistoryState()
+                val old = layer.maskBitmap?.takeIf { !it.isRecycled && layer.isMaskEnabled && it.width == proj.width && it.height == proj.height }
+                if (old != null) {
+                    // Keep what the existing mask already hides.
+                    Canvas(docMask).drawBitmap(old, 0f, 0f, Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) })
+                }
+                layer.maskBitmap = docMask
+                layer.isMaskEnabled = true
+                layer.isMaskLinked = true
+                layer.isEditingMask = false
+                layer.maskAnchor = layer.currentMaskAnchor()
+                if (bgLayer != null) proj.layers.add(idx, bgLayer)
+                commitProjectMutation(
+                    selectedLayerIndex = if (bgLayer != null) idx + 1 else idx,
+                    statusMessage = tr(if (usedAi) R.string.status_background_removed else R.string.status_background_removed_basic),
+                    transformState = { it.copy(isProcessing = false) }
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_background_failed))
+            } finally {
+                bgBitmap?.let { if (!it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
+    /**
+     * Replace Sky: finds the sky of the selected image layer and puts a new one above it as a
+     * masked layer ([preset], or the photo [imageUri]), plus a "Sky lighting" layer that tints
+     * the land with the new sky's colour ([harmonize] 0..100, Soft Light, masked to the land).
+     * Everything stays editable: masks, opacity, or delete the layers.
+     */
+    fun replaceSky(preset: com.example.engine.SkyPreset?, imageUri: Uri? = null, harmonize: Float = 50f) {
+        val proj = _uiState.value.currentProject ?: return
+        val idx = _uiState.value.selectedLayerIndex
+        val layer = proj.layers.getOrNull(idx) ?: return
+        val reason = when {
+            layer.type != LayerType.IMAGE || layer.bitmap == null -> R.string.retouch_needs_image_layer
+            preset == null && imageUri == null -> R.string.status_photo_load_failed
+            else -> null
+        }
+        if (reason != null) { _uiState.value = _uiState.value.copy(statusMessage = tr(reason)); return }
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessing = true, statusMessage = tr(R.string.status_replacing_sky))
+            var src: Bitmap? = null
+            var work: Bitmap? = null
+            var skyBmp: Bitmap? = null
+            try {
+                src = loadAuthoritativeLayerBitmap(layer) ?: throw IllegalStateException("Layer image unavailable")
+                work = withContext(Dispatchers.Default) { ImageProcessor.scaleBitmapToMaxDimension(src!!, 640) }
+                val ww = work!!.width; val wh = work!!.height
+                val found = withContext(Dispatchers.Default) {
+                    val px = IntArray(ww * wh); work!!.getPixels(px, 0, ww, 0, 0, ww, wh)
+                    com.example.engine.SkyEngine.skyMask(px, ww, wh)
+                }
+                if (found == null) {
+                    _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_no_sky_found))
+                    return@launch
+                }
+                val horizon = com.example.engine.SkyEngine.horizon(found, ww, wh)
+                val docMask = withContext(Dispatchers.Default) {
+                    val local = Bitmap.createBitmap(IntArray(ww * wh) { ((found[it] * 255f + 0.5f).toInt().coerceIn(0, 255) shl 24) or 0xFFFFFF }, ww, wh, Bitmap.Config.ARGB_8888)
+                    try { layerLocalMaskToDocument(local, workLayerFor(layer, work!!), proj, base = null) } finally { local.recycle() }
+                }
+                val context = getApplication<Application>()
+                val s = kotlin.math.min(1f, 2048f / kotlin.math.max(proj.width, proj.height))
+                val sw = kotlin.math.max(1, (proj.width * s).toInt()); val sh = kotlin.math.max(1, (proj.height * s).toInt())
+                var horizonColor = 0xFF808080.toInt()
+                skyBmp = if (preset != null) withContext(Dispatchers.Default) {
+                    val px = com.example.engine.SkyEngine.render(preset, sw, sh, horizon)
+                    horizonColor = com.example.engine.SkyEngine.horizonColor(px, sw, sh, horizon)
+                    Bitmap.createBitmap(px, sw, sh, Bitmap.Config.ARGB_8888)
+                } else {
+                    val photo = withContext(Dispatchers.IO) { ImageProcessor.decodeSampledBitmapFromUriWithExif(context, imageUri!!, 2048) }
+                        ?: throw java.io.IOException("Photo unavailable")
+                    withContext(Dispatchers.Default) {
+                        // The top of the photo (its sky) goes over the old sky.
+                        val fit = coverFit(photo, proj.width, proj.height, 2048, 0f).also { if (it !== photo) photo.recycle() }
+                        val px = IntArray(fit.width * fit.height); fit.getPixels(px, 0, fit.width, 0, 0, fit.width, fit.height)
+                        horizonColor = com.example.engine.SkyEngine.horizonColor(px, fit.width, fit.height, horizon)
+                        fit
+                    }
+                }
+                val skyLayer = Layer(
+                    id = java.util.UUID.randomUUID().toString(), name = uniqueLayerName(tr(R.string.layer_name_sky), proj),
+                    type = LayerType.IMAGE
+                ).apply { parentId = layer.parentId }
+                if (!commitDestructiveBitmap(proj, skyLayer, skyBmp!!, proj.width.toFloat(), proj.height.toFloat(), "sky")) {
+                    throw java.io.IOException("Save failed")
+                }
+                skyLayer.maskBitmap = docMask
+                skyLayer.isMaskEnabled = true
+                skyLayer.isMaskLinked = true
+                skyLayer.maskAnchor = skyLayer.currentMaskAnchor()
+                val lighting = if (harmonize > 0f) {
+                    val land = withContext(Dispatchers.Default) {
+                        val bytes = SelectionEngine.alphaBytesPacked(docMask)
+                        for (i in bytes.indices) bytes[i] = (255 - (bytes[i].toInt() and 255)).toByte()
+                        SelectionEngine.alphaMaskFromPacked(bytes, proj.width, proj.height)
+                    }
+                    Layer(
+                        id = java.util.UUID.randomUUID().toString(), name = uniqueLayerName(tr(R.string.layer_name_sky_lighting), proj),
+                        type = LayerType.COLOR_FILL, colorFillHex = horizonColor
+                    ).apply {
+                        parentId = layer.parentId
+                        blendMode = BlendModeType.SOFT_LIGHT
+                        opacity = (harmonize / 100f * 0.7f).coerceIn(0f, 1f)
+                        maskBitmap = land
+                        isMaskEnabled = true
+                        isMaskLinked = true
+                        maskAnchor = currentMaskAnchor()
+                    }
+                } else null
+                saveHistoryState()
+                proj.layers.add(idx + 1, skyLayer)
+                lighting?.let { proj.layers.add(idx + 2, it) }
+                commitProjectMutation(
+                    selectedLayerIndex = idx + 1,
+                    statusMessage = tr(R.string.status_sky_replaced),
+                    transformState = { it.copy(isProcessing = false) }
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                System.gc()
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_processing_failed_memory))
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(isProcessing = false, statusMessage = tr(R.string.status_sky_failed))
+            } finally {
+                val p = layer.bitmap
+                work?.let { if (it !== p && it !== src && !it.isRecycled) it.recycle() }
+                src?.let { if (it !== p && !it.isRecycled) it.recycle() }
+                skyBmp?.let { if (!it.isRecycled) it.recycle() }
+            }
+        }
+    }
+
+    /** [src] cover-fitted to the document's aspect ([docW]×[docH]), at most [maxDim] px. */
+    private fun coverFit(src: Bitmap, docW: Int, docH: Int, maxDim: Int, focusY: Float): Bitmap {
+        val s = kotlin.math.min(1f, maxDim / kotlin.math.max(docW, docH).toFloat())
+        val ow = kotlin.math.max(1, (docW * s).toInt()); val oh = kotlin.math.max(1, (docH * s).toInt())
+        val r = com.example.engine.BackgroundOps.coverRect(src.width, src.height, ow, oh, focusY)
+        val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(
+            src, android.graphics.Rect(r[0].toInt(), r[1].toInt(), kotlin.math.ceil(r[2]).toInt().coerceAtMost(src.width), kotlin.math.ceil(r[3]).toInt().coerceAtMost(src.height)),
+            android.graphics.Rect(0, 0, ow, oh), Paint(Paint.FILTER_BITMAP_FLAG)
+        )
+        return out
+    }
+
+    /**
      * A copy of [layer] whose bitmap is [bitmap] but whose document-space footprint is unchanged, so
      * [SelectionEngine.getLayerMatrix] maps [bitmap]'s pixels exactly where the real layer renders.
      */
@@ -7269,12 +8131,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         }
                         val (ow, oh) = E.outputSize(docW, docH, settings)
                         val sized = if (ow < img.width) E.resize(img, ow, oh, settings.sharpenOnResize).also { temps[it] = true } else img
-                        val enc = if (!alpha) E.flatten(sized, settings.jpegBackground).also { temps[it] = true } else sized
+                        val flat = if (!alpha) E.flatten(sized, settings.jpegBackground).also { temps[it] = true } else sized
+                        val enc = finishExportBitmap(flat, settings, alpha).also { temps[it] = true }
+                        // Frames make the file bigger than the picture.
+                        val fb = com.example.engine.ExportDecor.frameWidth(ow, oh, settings.frame, settings.frameSize)
+                        val fw = ow + 2 * fb
+                        val fh = oh + fb + if (settings.frame == com.example.engine.ExportFrame.POLAROID) fb * 4 else fb
                         val bytes = java.io.ByteArrayOutputStream()
                         E.encode(enc, settings.format, settings.quality, bytes)
-                        val total = E.estimateBytes(bytes.size().toLong(), enc.width, enc.height, ow, oh) * groups
+                        val total = E.estimateBytes(bytes.size().toLong(), enc.width, enc.height, fw, fh) * groups
                         val preview = if (settings.format.lossy) E.compressionPreview(enc, settings.format, settings.quality, 220, settings.jpegBackground) else null
-                        com.example.ui.components.ExportEstimate(ow, oh, total, preview, groups)
+                        com.example.ui.components.ExportEstimate(fw, fh, total, preview, groups)
                     } finally {
                         temps.keys.forEach { if (!it.isRecycled) it.recycle() }
                     }
@@ -7390,7 +8257,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         temps[sized] = true
                         progress(p0 + span * 0.7f)
                         // 4. JPEG has no transparency: flatten over the chosen colour.
-                        val final = if (!alpha) withContext(Dispatchers.Default) { E.flatten(sized, settings.jpegBackground) }.also { temps[it] = true } else sized
+                        val flat = if (!alpha) withContext(Dispatchers.Default) { E.flatten(sized, settings.jpegBackground) }.also { temps[it] = true } else sized
+                        // 4b. Frame, watermark, smooth gradients, colour space and bit depth.
+                        val final = withContext(Dispatchers.Default) { finishExportBitmap(flat, settings, alpha) }.also { temps[it] = true }
                         // 5. Encode, metadata, save.
                         val ok = withContext(Dispatchers.IO) { tmp.outputStream().use { E.encode(final, settings.format, settings.quality, it) } }
                         if (!ok) throw java.io.IOException("Encoding failed")
@@ -7432,6 +8301,39 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
+    }
+
+    /**
+     * Frame and watermark, then gradients smoothed (dithered back to 8 bits, or kept in a 16-bit
+     * PNG), then Display P3 when asked. Returns [src] itself when there is nothing to do.
+     */
+    private fun finishExportBitmap(src: Bitmap, s: com.example.engine.ExportSettings, alpha: Boolean): Bitmap {
+        var cur = src
+        if (s.frame != com.example.engine.ExportFrame.NONE) {
+            cur = com.example.engine.ExportDecor.frame(cur, s.frame, s.frameSize)
+            if (!alpha && s.frame == com.example.engine.ExportFrame.ROUNDED) {
+                // JPEG: the rounded corners show the background colour.
+                val f = com.example.engine.ExportEngine.flatten(cur, s.jpegBackground); if (cur !== src) cur.recycle(); cur = f
+            }
+        }
+        if (s.watermarkText.isNotBlank()) {
+            if (cur === src || !cur.isMutable) cur = cur.copy(Bitmap.Config.ARGB_8888, true)
+            com.example.engine.ExportDecor.watermark(cur, s.watermarkText, s.watermarkPosition, s.watermarkSize, s.watermarkOpacity)
+        }
+        val wants16 = s.sixteenBit && s.format == com.example.engine.ExportFormat.PNG && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+        if (s.deband || wants16) {
+            val w = cur.width; val h = cur.height
+            val px = IntArray(w * h); cur.getPixels(px, 0, w, 0, 0, w, h)
+            val rgba = if (s.deband) com.example.engine.Deband.smooth(px, w, h) else com.example.engine.Deband.toFloat(px)
+            val next = if (wants16) com.example.engine.Deband.toF16(rgba, w, h)
+                else Bitmap.createBitmap(com.example.engine.Deband.dither(rgba, w * h), w, h, Bitmap.Config.ARGB_8888)
+            if (next != null) { if (cur !== src) cur.recycle(); cur = next }
+        }
+        if (s.displayP3 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val p3 = com.example.engine.ExportDecor.toDisplayP3(cur)
+            if (p3 !== cur) { if (cur !== src) cur.recycle(); cur = p3 }
+        }
+        return cur
     }
 
     fun consumeExportResult() {

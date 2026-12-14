@@ -906,6 +906,27 @@ object LayerRenderer {
                     canvas.restore()
                 }
 
+                LayerType.SHAPE -> {
+                    coroutineContext.ensureActive()
+                    // Drawn from its outline at the target resolution: crisp at any size.
+                    val cfg = layer.shapeConfig
+                    val bw = cfg.width.coerceAtLeast(1f); val bh = cfg.height.coerceAtLeast(1f)
+                    val matrix = Matrix().apply {
+                        SelectionEngine.layerShapeMatrix(layer, bw, bh)?.let { set(it) }
+                        postTranslate(-bw / 2f, -bh / 2f)
+                        postScale(layer.scaleX * scaleRatio, layer.scaleY * scaleRatio)
+                        postRotate(layer.rotation)
+                        postTranslate(
+                            (canvasWidth / 2f) + (layer.positionX * scaleRatio),
+                            (canvasHeight / 2f) + (layer.positionY * scaleRatio)
+                        )
+                    }
+                    canvas.save()
+                    canvas.concat(matrix)
+                    ShapeRenderer.draw(canvas, cfg)
+                    canvas.restore()
+                }
+
                 LayerType.ADJUSTMENT -> {
                     // Adjustment layer
                 }
@@ -1101,6 +1122,8 @@ object LayerRenderer {
      * background box when enabled), used for selection frames and hit testing.
      */
     fun measureTextLayer(context: Context, layer: Layer, docWidth: Float): Pair<Float, Float> {
+        // Vector shapes: their box.
+        if (layer.type == LayerType.SHAPE) return layer.shapeConfig.width.coerceAtLeast(1f) to layer.shapeConfig.height.coerceAtLeast(1f)
         val spec = TextRenderSpec.create(context, layer.textConfig, docWidth)
         val p = spec.paddingPx * 2f
         return (spec.layoutWidth + p).coerceAtLeast(1f) to (spec.layoutHeight + p).coerceAtLeast(1f)

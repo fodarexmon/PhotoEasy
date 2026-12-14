@@ -5,6 +5,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.PointF
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Healing
 import androidx.compose.material.icons.filled.Edit
@@ -435,8 +437,20 @@ fun EditorScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     // Edit > Fill (1) / Edit > Stroke (2) dialog for the selection, 0 = closed.
     var selectionFillStroke by remember { mutableIntStateOf(0) }
+    var showRemoveBackground by remember { mutableStateOf(false) }
+    var showViewOptions by remember { mutableStateOf(false) }
+    var showReplaceSky by remember { mutableStateOf(false) }
+    var skyPhotoHarmonize by remember { mutableFloatStateOf(50f) }
+    val bgPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) viewModel.removeBackground(2, imageUri = uri)
+    }
+    val skyPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) viewModel.replaceSky(null, uri, skyPhotoHarmonize)
+    }
     var showLiquify by remember { mutableStateOf(false) }
     var showWarp by remember { mutableStateOf(false) }
+    var showPuppet by remember { mutableStateOf(false) }
+    var showContentAware by remember { mutableStateOf(false) }
     var liquifyFaceTab by remember { mutableStateOf(false) }
     var showFrequencySeparation by remember { mutableStateOf(false) }
     var compareOriginal by remember { mutableStateOf(false) }
@@ -831,6 +845,11 @@ fun EditorScreen(
                             onClick = { showTopMenu = false; onOpenResizeDialog() }
                         )
                         DropdownMenuItem(
+                            text = { Text(stringResource(R.string.view_title)) },
+                            leadingIcon = { Icon(Icons.Default.GridOn, null) },
+                            onClick = { showTopMenu = false; showViewOptions = true }
+                        )
+                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.adj_smart_auto)) },
                             leadingIcon = { Icon(Icons.Default.AutoAwesome, null, tint = AmberAccent) },
                             onClick = { showTopMenu = false; onSmartAutoClick() }
@@ -1128,6 +1147,8 @@ fun EditorScreen(
                             onUndoSelection = onUndoSelection,
                             onRedoSelection = onRedoSelection,
                             onSelectSubject = onSelectSubject,
+                            onRemoveBackground = { showRemoveBackground = true },
+                            onReplaceSky = { showReplaceSky = true },
                             onOpenRefineEdgeDialog = onOpenRefineEdgeDialog,
                             isMagneticSnap = isMagneticSnap,
                             onToggleMagneticSnap = onToggleMagneticSnap,
@@ -1157,10 +1178,10 @@ fun EditorScreen(
                     ActiveTool.TRANSFORM -> {
                         selectedLayer?.let { layer ->
                             val transformContext = androidx.compose.ui.platform.LocalContext.current
-                            val box = remember(layer.id, layer.bitmap, layer.textConfig, project.width, project.height) {
+                            val box = remember(layer.id, layer.bitmap, layer.textConfig, layer.shapeConfig, project.width, project.height) {
                                 when {
                                     layer.bitmap != null -> layer.intrinsicDocumentWidth() to layer.intrinsicDocumentHeight()
-                                    layer.type == com.example.data.model.LayerType.TEXT ->
+                                    layer.type == com.example.data.model.LayerType.TEXT || layer.type == com.example.data.model.LayerType.SHAPE ->
                                         com.example.engine.LayerRenderer.measureTextLayer(transformContext, layer, project.width.toFloat())
                                     else -> project.width.toFloat() to project.height.toFloat()
                                 }
@@ -1174,6 +1195,12 @@ fun EditorScreen(
                                 onModeChange = onTransformModeChange,
                                 onOpenWarp = if (layer.type == com.example.data.model.LayerType.IMAGE) ({
                                     if (viewModel.canWarpSelectedLayer() && viewModel.requireRasterized { showWarp = true }) showWarp = true
+                                }) else null,
+                                onOpenPuppet = if (layer.type == com.example.data.model.LayerType.IMAGE) ({
+                                    if (viewModel.canWarpSelectedLayer() && viewModel.requireRasterized { showPuppet = true }) showPuppet = true
+                                }) else null,
+                                onOpenContentAware = if (layer.type == com.example.data.model.LayerType.IMAGE) ({
+                                    if (viewModel.canWarpSelectedLayer() && viewModel.requireRasterized { showContentAware = true }) showContentAware = true
                                 }) else null,
                                 pivot = transformPivot,
                                 onPivotChange = onTransformPivotChange,
@@ -1333,6 +1360,24 @@ fun EditorScreen(
                         }
                     }
 
+                    ActiveTool.SHAPES -> {
+                        val shapeLayer = project.layers.getOrNull(selectedLayerIndex)?.takeIf { it.type == com.example.data.model.LayerType.SHAPE }
+                        com.example.ui.components.ShapesPanel(
+                            style = if (shapeLayer != null && uiState.shapeStyle.kind != com.example.data.model.ShapeKind.PATH) shapeLayer.shapeConfig else uiState.shapeStyle,
+                            editingLayer = shapeLayer != null,
+                            penPoints = uiState.penNodes.size,
+                            penClosed = uiState.penClosed,
+                            onKind = { viewModel.setShapeKind(it) },
+                            onStyle = { commit, change -> viewModel.updateShapeStyle(commit, change) },
+                            onPenUndo = { viewModel.penUndoPoint() },
+                            onPenClear = { viewModel.penClear() },
+                            onPenClose = { viewModel.setPenClosed(it) },
+                            onPenToSelection = { viewModel.penToSelection() },
+                            onPenToShape = { viewModel.penToShape() },
+                            onRasterize = { viewModel.rasterizeShapeLayer() }
+                        )
+                    }
+
                     ActiveTool.OBJECT_REMOVAL -> {
                         InpaintPanel(
                             brushSizeDp = brushSizeDp,
@@ -1380,6 +1425,7 @@ fun EditorScreen(
                     Triple(stringResource(R.string.tool_layers), Icons.Default.Layers, ActiveTool.LAYERS to "tool_btn_layers"),
                     Triple(stringResource(R.string.tool_text), Icons.Default.TextFields, ActiveTool.TEXT to "tool_btn_text"),
                     Triple(stringResource(R.string.tool_stickers), Icons.Default.EmojiEmotions, ActiveTool.STICKERS to "tool_btn_stickers"),
+                    Triple(stringResource(R.string.tool_shapes), Icons.Default.Category, ActiveTool.SHAPES to "tool_btn_shapes"),
                     Triple(stringResource(R.string.tool_inpaint), Icons.Default.CleaningServices, ActiveTool.OBJECT_REMOVAL to "tool_btn_inpaint"),
                     Triple(stringResource(R.string.tool_retouch), Icons.Default.Healing, ActiveTool.RETOUCH to "tool_btn_retouch")
                 )
@@ -1510,6 +1556,19 @@ fun EditorScreen(
                             shapeFromCenter = shapeFromCenter,
                             shapeLockSquare = shapeLockSquare,
                             onShapeCreated = onShapeCreated,
+                            penNodes = if (activeTool == ActiveTool.SHAPES) uiState.penNodes else emptyList(),
+                            penClosed = uiState.penClosed,
+                            isPenMode = uiState.shapeStyle.kind == com.example.data.model.ShapeKind.PATH,
+                            onShapeDrag = { a, b, ph -> viewModel.shapeDrag(a, b, ph) },
+                            onPenGesture = { a, b, ph, r -> viewModel.penGesture(a, b, ph, r) },
+                            gridMode = uiState.gridMode,
+                            gridDivisions = uiState.gridDivisions,
+                            showRulers = uiState.showRulers,
+                            showGuides = uiState.showGuides,
+                            snapToGuides = uiState.snapToGuides,
+                            guidesX = project.guidesX,
+                            guidesY = project.guidesY,
+                            onGuidesChange = { xs, ys -> viewModel.setGuides(xs, ys) },
                             onShapeEdited = onShapeEdited,
                             onMoveSelection = onMoveSelection,
                             isQuickMaskView = isQuickMaskView,
@@ -1639,6 +1698,19 @@ fun EditorScreen(
                             shapeFromCenter = shapeFromCenter,
                             shapeLockSquare = shapeLockSquare,
                             onShapeCreated = onShapeCreated,
+                            penNodes = if (activeTool == ActiveTool.SHAPES) uiState.penNodes else emptyList(),
+                            penClosed = uiState.penClosed,
+                            isPenMode = uiState.shapeStyle.kind == com.example.data.model.ShapeKind.PATH,
+                            onShapeDrag = { a, b, ph -> viewModel.shapeDrag(a, b, ph) },
+                            onPenGesture = { a, b, ph, r -> viewModel.penGesture(a, b, ph, r) },
+                            gridMode = uiState.gridMode,
+                            gridDivisions = uiState.gridDivisions,
+                            showRulers = uiState.showRulers,
+                            showGuides = uiState.showGuides,
+                            snapToGuides = uiState.snapToGuides,
+                            guidesX = project.guidesX,
+                            guidesY = project.guidesY,
+                            onGuidesChange = { xs, ys -> viewModel.setGuides(xs, ys) },
                             onShapeEdited = onShapeEdited,
                             onMoveSelection = onMoveSelection,
                             isQuickMaskView = isQuickMaskView,
@@ -1875,6 +1947,44 @@ fun EditorScreen(
         }
     }
 
+    if (showViewOptions) {
+        com.example.ui.components.ViewOptionsDialog(
+            gridMode = uiState.gridMode,
+            gridDivisions = uiState.gridDivisions,
+            showRulers = uiState.showRulers,
+            showGuides = uiState.showGuides,
+            snapToGuides = uiState.snapToGuides,
+            guideCount = project.guidesX.size + project.guidesY.size,
+            onChange = { m, d, r, g, s -> viewModel.setViewOptions(m, d, r, g, s) },
+            onAddGuide = { viewModel.addCenterGuide(it) },
+            onClearGuides = { viewModel.clearGuides() },
+            onDismiss = { showViewOptions = false }
+        )
+    }
+
+    if (showRemoveBackground) {
+        com.example.ui.components.RemoveBackgroundDialog(
+            onDismiss = { showRemoveBackground = false },
+            onApply = { mode, color, blur -> showRemoveBackground = false; viewModel.removeBackground(mode, color, blur) },
+            onPickPhoto = {
+                showRemoveBackground = false
+                runCatching { bgPhotoPicker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            }
+        )
+    }
+
+    if (showReplaceSky) {
+        com.example.ui.components.SkyReplaceDialog(
+            onDismiss = { showReplaceSky = false },
+            onApply = { preset, harmonize -> showReplaceSky = false; viewModel.replaceSky(preset, null, harmonize) },
+            onPickPhoto = { harmonize ->
+                showReplaceSky = false
+                skyPhotoHarmonize = harmonize
+                runCatching { skyPhotoPicker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            }
+        )
+    }
+
     if (selectionFillStroke != 0) {
         com.example.ui.components.SelectionFillStrokeDialog(
             stroke = selectionFillStroke == 2,
@@ -1924,6 +2034,24 @@ fun EditorScreen(
                 onApply = { mesh -> showWarp = false; viewModel.applyWarp(mesh) }
             )
         }
+    }
+
+    if (showPuppet) {
+        val pLayer = project.layers.getOrNull(selectedLayerIndex)
+        val pSource = pLayer?.bitmap?.takeIf { !it.isRecycled && pLayer.type == com.example.data.model.LayerType.IMAGE }
+        if (pSource == null) showPuppet = false
+        else com.example.ui.components.PuppetWarpDialog(
+            source = pSource,
+            onDismiss = { showPuppet = false },
+            onApply = { pins, rigid -> showPuppet = false; viewModel.applyPuppetWarp(pins, rigid) }
+        )
+    }
+
+    if (showContentAware) {
+        com.example.ui.components.ContentAwareScaleDialog(
+            onDismiss = { showContentAware = false },
+            onApply = { w, h, protect, canvas -> showContentAware = false; viewModel.contentAwareScale(w, h, protect, canvas) }
+        )
     }
 
     uiState.makeupSource?.let { mkSource ->

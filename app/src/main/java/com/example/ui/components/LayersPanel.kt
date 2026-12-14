@@ -888,6 +888,7 @@ fun LayersPanel(
                                                 LayerType.GROUP -> R.string.layer_kind_group
                                                 LayerType.IMAGE -> R.string.layer_add_image
                                                 LayerType.TEXT -> R.string.layer_add_text
+                                                LayerType.SHAPE -> R.string.layer_kind_shape
                                                 LayerType.ADJUSTMENT -> R.string.layer_add_adjustment
                                                 else -> R.string.layer_color_fill
                                             }
@@ -1285,6 +1286,7 @@ private fun LayerThumbnailContent(layer: Layer, docW: Int, docH: Int) {
             } else {
                 when (layer.type) {
                     LayerType.TEXT -> Text("T", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    LayerType.SHAPE -> Icon(Icons.Default.Category, null, tint = Color.Gray)
                     LayerType.IMAGE -> Icon(Icons.Default.Image, null, tint = Color.Gray)
                     else -> Icon(Icons.Default.Layers, null, tint = Color.Gray)
                 }

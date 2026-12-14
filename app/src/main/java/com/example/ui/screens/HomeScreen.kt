@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
@@ -114,6 +115,7 @@ fun HomeScreen(
     onDismissRecoverySession: () -> Unit = {},
     onCreateNewCanvas: (String, Int, Int, Int) -> Unit,
     onImportImageUri: (Uri) -> Unit,
+    onCreateCollage: (List<Uri>) -> Unit = {},
     onOpenSampleProject: () -> Unit = {},
     onDeleteProject: (String) -> Unit,
     /** Deletes several projects at once (multi-selection). */
@@ -159,6 +161,12 @@ fun HomeScreen(
         if (uri != null) {
             onImportImageUri(uri)
         }
+    }
+
+    val collagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(9)
+    ) { uris: List<Uri> ->
+        if (uris.size >= 2) onCreateCollage(uris)
     }
 
     fun launchPhotoPicker() {
@@ -322,6 +330,17 @@ fun HomeScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(stringResource(R.string.btn_open_photo))
                             }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching { collagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("btn_new_collage"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Dashboard, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.collage_button))
                         }
 
                     }

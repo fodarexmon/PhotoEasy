@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.math.sin
 
-enum class RetouchTool { BRUSH, ERASER, HEAL, BLUR, SHARPEN, SMUDGE, DODGE, BURN, CLONE, PATCH, FILL }
+enum class RetouchTool { BRUSH, ERASER, HEAL, BLUR, SHARPEN, SMUDGE, DODGE, BURN, CLONE, PATCH, FILL, RED_EYE }
 
 /** Brush tip shapes of the paint brush and eraser. */
 enum class BrushTip { ROUND, CALLIGRAPHY, SPRAY, CHALK }
@@ -316,6 +316,7 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
         if (l > rr || t > b) return null
         when (tool) {
             RetouchTool.DODGE, RetouchTool.BURN -> { ensureBase(l, t, rr, b); toneDab(cx, cy, r, l, t, rr, b) }
+            RetouchTool.RED_EYE -> { ensureBase(l, t, rr, b); redEyeDab(cx, cy, r, l, t, rr, b) }
             RetouchTool.CLONE -> { ensureBase(l, t, rr, b); cloneDab(cx, cy, r, l, t, rr, b) }
             RetouchTool.BLUR, RetouchTool.SHARPEN -> filterDab(cx, cy, r, l, t, rr, b)
             RetouchTool.SMUDGE -> smudgeDab(cx, cy, r, l, t, rr, b)
@@ -422,6 +423,33 @@ class RetouchCanvas(val width: Int, val height: Int, val pix: IntArray) {
                 pack(a, rf.pow(gamma), gf.pow(gamma), bf.pow(gamma))
             }
             pix[y * width + x] = out
+        }
+    }
+
+    /**
+     * Red eye: under the brush, only clearly red pixels change — to a dark neutral pupil (the
+     * catch-light, skin and iris are not red enough to be touched). Works from the stroke's
+     * original pixels, so going over it again does not darken it further. [RetouchBrush.strength]
+     * is how dark the pupil becomes.
+     */
+    private fun redEyeDab(cx: Float, cy: Float, r: Float, l: Int, t: Int, rr: Int, b: Int) {
+        val darken = 0.15f + 0.6f * (1f - brush.strength.coerceIn(0f, 1f))
+        for (y in t..b) for (x in l..rr) {
+            val w = wAt(x, y, cx, cy)
+            if (w <= 0f) continue
+            val c = base(x, y)
+            val a = c ushr 24
+            if (a == 0) continue
+            val rf = ((c shr 16) and 255) / 255f; val gf = ((c shr 8) and 255) / 255f; val bf = (c and 255) / 255f
+            val other = max(gf, bf)
+            if (rf < 0.15f) continue
+            val redness = (rf - other) / rf
+            // Red eyes are far redder than skin or lips (skin ≈ 0.25, red pupils > 0.5).
+            if (redness < 0.4f) continue
+            val k = cover(x, y, w) * min(1f, (redness - 0.4f) / 0.2f)
+            // The pupil keeps the shading of the green / blue channels, without the red.
+            val v = (gf + bf) * 0.5f * darken
+            pix[y * width + x] = pack(a, rf + (v - rf) * k, gf + (v - gf) * k, bf + (v - bf) * k)
         }
     }
 

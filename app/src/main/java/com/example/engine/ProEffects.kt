@@ -78,7 +78,17 @@ object ProEffects {
         ProFilterType.LENS_BLUR -> ProEffectParams(12f, 40f)
         ProFilterType.TILT_SHIFT -> ProEffectParams(14f, 25f, 25f)
         ProFilterType.HIGH_PASS -> ProEffectParams(4f)
+        ProFilterType.LENS_CORRECTION -> ProEffectParams(0f, mode = 1, p6 = 3f, p8 = 50f)
     }
+
+    /**
+     * Lens correction: p1 distortion, p2 red/cyan, p3 blue/yellow aberration, p4 purple and p5
+     * green defringe, p6 fringe width (px), p7 vignette, p8 its midpoint, mode 1 = auto scale.
+     */
+    fun lensOptions(p: ProEffectParams) = LensOptions(
+        distortion = p.p1, redCyan = p.p2, blueYellow = p.p3, purpleFringe = p.p4, greenFringe = p.p5,
+        fringeWidth = p.p6, vignette = p.p7, midpoint = p.p8, autoScale = p.mode == 1
+    )
 
     /** True for effects whose centre is chosen by tapping the image. */
     fun usesCenter(type: ProFilterType) = type == ProFilterType.RADIAL_BLUR || type == ProFilterType.TILT_SHIFT
@@ -96,6 +106,8 @@ object ProEffects {
             ProFilterType.SHARPEN -> p.copy(p2 = p.p2 * r)
             // Noise is per pixel (the preview is noisier per pixel too); radial / zoom is relative.
             ProFilterType.NOISE_REDUCTION, ProFilterType.RADIAL_BLUR -> p
+            // Distortion and aberration are relative to the image; the fringe width is in pixels.
+            ProFilterType.LENS_CORRECTION -> p.copy(p6 = max(0.5f, p.p6 * r))
         }
     }
 
@@ -132,6 +144,7 @@ object ProEffects {
             ProFilterType.LENS_BLUR -> lensBlur(src, w, h, p.p1, p.p2, ctx)
             ProFilterType.TILT_SHIFT -> tiltShift(src, w, h, p, ctx)
             ProFilterType.HIGH_PASS -> highPass(src, w, h, p.p1, ctx)
+            ProFilterType.LENS_CORRECTION -> LensCorrection.apply(src, w, h, lensOptions(p)) { ctx.check() }
         }
         val fade = (p.fade / 100f).coerceIn(0f, 1f)
         if (fade < 0.999f) mix(src, out, fade)
