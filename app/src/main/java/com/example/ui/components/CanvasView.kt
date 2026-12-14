@@ -233,6 +233,12 @@ fun CanvasView(
     shapeLockSquare: Boolean = false,
     onShapeCreated: ((RectF, Boolean) -> Unit)? = null,
     onShapeEdited: ((RectF) -> Unit)? = null,
+    /** Shapes tool: the Pen path (document coordinates), and the drag / Pen callbacks. */
+    penNodes: List<com.example.data.model.PathNode> = emptyList(),
+    penClosed: Boolean = false,
+    isPenMode: Boolean = false,
+    onShapeDrag: ((PointF, PointF, com.example.ui.viewmodel.StrokePhase) -> Unit)? = null,
+    onPenGesture: ((PointF, PointF, com.example.ui.viewmodel.StrokePhase, Float) -> Unit)? = null,
     onMoveSelection: ((Float, Float) -> Unit)? = null,
     isQuickMaskView: Boolean = false,
     onTemporarySubtract: ((Boolean) -> Unit)? = null,
@@ -315,6 +321,9 @@ fun CanvasView(
     val latestShapeFromCenter by rememberUpdatedState(shapeFromCenter)
     val latestShapeLockSquare by rememberUpdatedState(shapeLockSquare)
     val latestOnShapeCreated by rememberUpdatedState(onShapeCreated)
+    val latestIsPenMode by rememberUpdatedState(isPenMode)
+    val latestOnShapeDrag by rememberUpdatedState(onShapeDrag)
+    val latestOnPenGesture by rememberUpdatedState(onPenGesture)
     val latestOnShapeEdited by rememberUpdatedState(onShapeEdited)
     val latestOnMoveSelection by rememberUpdatedState(onMoveSelection)
     val haptic = LocalHapticFeedback.current
@@ -717,7 +726,7 @@ fun CanvasView(
         return if (bmp != null) {
             Triple(SelectionEngine.getLayerMatrix(plain, p.width, p.height), bmp.width.toFloat(), bmp.height.toFloat())
         } else {
-            val size = if (layer.type == com.example.data.model.LayerType.TEXT) {
+            val size = if (layer.type == com.example.data.model.LayerType.TEXT || layer.type == com.example.data.model.LayerType.SHAPE) {
                 LayerRenderer.measureTextLayer(context, layer, p.width.toFloat())
             } else {
                 p.width.toFloat() to p.height.toFloat()
@@ -735,7 +744,7 @@ fun CanvasView(
     /** Unscaled box size of the layer in document units. */
     fun layerBoxDoc(layer: Layer): Pair<Float, Float> = when {
         layer.bitmap != null -> layer.intrinsicDocumentWidth() to layer.intrinsicDocumentHeight()
-        layer.type == com.example.data.model.LayerType.TEXT -> LayerRenderer.measureTextLayer(context, layer, latestProject.width.toFloat())
+        layer.type == com.example.data.model.LayerType.TEXT || layer.type == com.example.data.model.LayerType.SHAPE -> LayerRenderer.measureTextLayer(context, layer, latestProject.width.toFloat())
         else -> latestProject.width.toFloat() to latestProject.height.toFloat()
     }
 
@@ -990,6 +999,30 @@ fun CanvasView(
                                 latestOnSplitComparePositionChange?.invoke(newRatio)
                             }
                         )
+                    } else if (activeTool == ActiveTool.SHAPES) {
+                        // Shapes: a drag draws a shape box; the Pen taps anchors and drags handles.
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val start = toDoc(down.position)
+                            val pen = latestIsPenMode
+                            val closeR = with(density) { 18.dp.toPx() } / scale.coerceAtLeast(0.0001f)
+                            fun send(cur: PointF, ph: com.example.ui.viewmodel.StrokePhase) {
+                                if (pen) latestOnPenGesture?.invoke(start, cur, ph, closeR) else latestOnShapeDrag?.invoke(start, cur, ph)
+                            }
+                            send(start, com.example.ui.viewmodel.StrokePhase.START)
+                            var last = start
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) break
+                                if (ch.position != ch.previousPosition) {
+                                    ch.consume()
+                                    last = toDoc(ch.position)
+                                    send(last, com.example.ui.viewmodel.StrokePhase.MOVE)
+                                }
+                            }
+                            send(last, com.example.ui.viewmodel.StrokePhase.END)
+                        }
                     } else if (isPerspectiveActive && latestPerspectiveCorners.size >= 4) {
                         detectDragGestures(
                             onDragStart = { startOffset ->
@@ -2246,6 +2279,38 @@ fun CanvasView(
             }
 
             // 5b. Draw Polygon Selection Preview (when POLYGON selection tool active)
+            // The Pen's path, its anchors and the handles of the last anchor.
+            if (activeTool == ActiveTool.SHAPES && penNodes.isNotEmpty()) {
+                fun sx(x: Float) = startX + (x / project.width) * targetDrawW
+                fun sy(y: Float) = startY + (y / project.height) * targetDrawH
+                val pp = Path()
+                pp.moveTo(sx(penNodes[0].x), sy(penNodes[0].y))
+                for (i in 1 until penNodes.size) {
+                    val a = penNodes[i - 1]; val b = penNodes[i]
+                    pp.cubicTo(sx(a.outX), sy(a.outY), sx(b.inX), sy(b.inY), sx(b.x), sy(b.y))
+                }
+                if (penClosed && penNodes.size > 2) {
+                    val a = penNodes.last(); val b = penNodes[0]
+                    pp.cubicTo(sx(a.outX), sy(a.outY), sx(b.inX), sy(b.inY), sx(b.x), sy(b.y))
+                    pp.close()
+                    drawPath(pp, color = CyanAccent.copy(alpha = 0.18f))
+                }
+                drawPath(pp, color = Color.Black.copy(alpha = 0.6f), style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round))
+                drawPath(pp, color = CyanAccent, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+                val last = penNodes.last()
+                if (last.outX != last.x || last.outY != last.y) {
+                    for ((hx, hy) in listOf(last.inX to last.inY, last.outX to last.outY)) {
+                        drawLine(Color.White, Offset(sx(last.x), sy(last.y)), Offset(sx(hx), sy(hy)), strokeWidth = 1.5.dp.toPx())
+                        drawCircle(Color.White, radius = 4.dp.toPx(), center = Offset(sx(hx), sy(hy)))
+                    }
+                }
+                penNodes.forEachIndexed { i, n ->
+                    val c = Offset(sx(n.x), sy(n.y))
+                    drawRect(Color.Black, topLeft = c - Offset(5.dp.toPx(), 5.dp.toPx()), size = androidx.compose.ui.geometry.Size(10.dp.toPx(), 10.dp.toPx()))
+                    drawRect(if (i == 0 && !penClosed) CyanAccent else Color.White, topLeft = c - Offset(4.dp.toPx(), 4.dp.toPx()), size = androidx.compose.ui.geometry.Size(8.dp.toPx(), 8.dp.toPx()))
+                }
+            }
+
             if (activeSelectionTool == SelectionToolType.POLYGON && activeTool == ActiveTool.SELECTION && polygonPoints.isNotEmpty()) {
                 val polyPath = Path()
                 val firstP = polygonPoints.first()

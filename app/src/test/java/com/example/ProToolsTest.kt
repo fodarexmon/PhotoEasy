@@ -683,6 +683,169 @@ class ProToolsTest {
         for (b in listOf(t, wh, e)) assertEquals("photo kept", Color.RED, b.getPixel(110, 50))
     }
 
+    // ---------------------------------------------------------------- lens correction
+
+    @Test
+    fun `lens correction straightens barrel distortion and auto scale leaves no gaps`() {
+        val w = 200; val h = 150
+        val cx = (w - 1) / 2f; val cy = (h - 1) / 2f; val nn = cx * cx + cy * cy
+        val grid = IntArray(w * h) { i -> if (i % w % 20 < 2 || i / w % 20 < 2) Color.BLACK else Color.rgb(230, 230, 230) }
+        // Barrel-distort the grid (k = distortion 50 of the model), then correct it.
+        val k = 0.35f * 0.5f
+        val dist = IntArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val dx = x - cx; val dy = y - cy
+            val rd = kotlin.math.sqrt((dx * dx + dy * dy) / nn); var ru = rd
+            repeat(20) { ru = rd / (1 - k * ru * ru) }
+            val s = if (rd > 0) ru / rd else 1f
+            val ux = kotlin.math.round(cx + dx * s).toInt(); val uy = kotlin.math.round(cy + dy * s).toInt()
+            dist[y * w + x] = if (ux in 0 until w && uy in 0 until h) grid[uy * w + ux] else Color.rgb(230, 230, 230)
+        }
+        val fixed = com.example.engine.LensCorrection.apply(dist, w, h, com.example.engine.LensOptions(distortion = 50f, autoScale = false))
+        fun misses(img: IntArray) = grid.indices.count { Color.green(grid[it]) < 100 && Color.green(img[it]) >= 100 }
+        assertTrue("straighter: ${misses(dist)} -> ${misses(fixed)}", misses(fixed) < misses(dist) / 2)
+        val pin = com.example.engine.LensCorrection.apply(grid, w, h, com.example.engine.LensOptions(distortion = -60f, autoScale = true))
+        assertTrue("no empty pixels", pin.all { Color.alpha(it) == 255 })
+        val noScale = com.example.engine.LensCorrection.apply(grid, w, h, com.example.engine.LensOptions(distortion = -60f, autoScale = false))
+        assertEquals(0, Color.alpha(noScale[0]))
+        assertTrue(com.example.engine.LensCorrection.apply(grid, w, h, com.example.engine.LensOptions()).contentEquals(grid))
+    }
+
+    @Test
+    fun `lens correction aligns colour fringes, removes purple fringes and fixes vignetting`() {
+        val w = 2000; val h = 40; val cx = (w - 1) / 2f
+        // Red magnified by 0.5% about the centre (lateral chromatic aberration).
+        val ca = IntArray(w * h) { i ->
+            val x = i % w
+            val red = if (cx + (x - cx) / 1.005f >= 1900f) 20 else 230
+            val g = if (x >= 1900) 20 else 230
+            Color.rgb(red, g, g)
+        }
+        val caFix = com.example.engine.LensCorrection.apply(ca, w, h, com.example.engine.LensOptions(redCyan = 83f))
+        fun misalign(img: IntArray) = (10 until 30).sumOf { y -> (1880 until 1920).sumOf { x -> val p = img[y * w + x]; kotlin.math.abs(Color.red(p) - Color.green(p)) } }
+        assertTrue("aligned: ${misalign(ca)} -> ${misalign(caFix)}", misalign(caFix) < misalign(ca) * 0.3)
+        val fw = 120; val fh = 60
+        val fr = IntArray(fw * fh) { i -> val x = i % fw; when { x < 60 -> Color.rgb(250, 250, 250); x < 63 -> Color.rgb(170, 60, 200); else -> Color.rgb(20, 20, 25) } }
+        val frFix = com.example.engine.LensCorrection.apply(fr, fw, fh, com.example.engine.LensOptions(purpleFringe = 100f))
+        val p = frFix[30 * fw + 61]
+        assertTrue("fringe neutral", maxOf(Color.red(p), Color.green(p), Color.blue(p)) - minOf(Color.red(p), Color.green(p), Color.blue(p)) < 30)
+        val flat = IntArray(fw * fh) { Color.rgb(170, 60, 200) }
+        assertTrue("purple away from edges kept", com.example.engine.LensCorrection.apply(flat, fw, fh, com.example.engine.LensOptions(purpleFringe = 100f)).contentEquals(flat))
+        val grey = IntArray(fw * fh) { Color.rgb(120, 120, 120) }
+        val v = com.example.engine.LensCorrection.apply(grey, fw, fh, com.example.engine.LensOptions(vignette = 60f))
+        assertTrue("corners brighter", Color.green(v[0]) > 140)
+        assertEquals(120, Color.green(v[30 * fw + 60]))
+    }
+
+    // ---------------------------------------------------------------- red eye
+
+    @Test
+    fun `red eye darkens red pupils only`() {
+        val w = 60; val h = 60
+        val c = canvasOf(w, h, Color.rgb(220, 160, 130)) // skin
+        for (y in 20..40) for (x in 20..40) if ((x - 30) * (x - 30) + (y - 30) * (y - 30) <= 100) c.pix[y * w + x] = Color.rgb(200, 40, 45)
+        c.pix[27 * w + 27] = Color.WHITE // catch-light
+        c.beginStroke(RetouchTool.RED_EYE, RetouchBrush(hardness = 1f, strength = 0.7f))
+        c.stroke(floatArrayOf(30f, 30f), 16f)
+        val pupil = c.pix[30 * w + 32]
+        assertTrue("pupil no longer red: ${Integer.toHexString(pupil)}", Color.red(pupil) < 60 && kotlin.math.abs(Color.red(pupil) - Color.green(pupil)) < 15)
+        assertEquals("catch-light kept", Color.WHITE, c.pix[27 * w + 27])
+        assertEquals("skin kept", Color.rgb(220, 160, 130), c.pix[30 * w + 44])
+        // Going over it again does not darken it more.
+        c.stroke(floatArrayOf(30f, 30f), 16f)
+        assertEquals(pupil, c.pix[30 * w + 32])
+    }
+
+    // ---------------------------------------------------------------- background & sky
+
+    @Test
+    fun `blur behind the subject keeps its colours out of the background`() {
+        val w = 120; val h = 80
+        val px = IntArray(w * h) { i -> val x = i % w; val y = i / w; if (x in 40..80 && y in 20..60) Color.rgb(230, 30, 30) else Color.rgb(30, 60, 200) }
+        val subject = ByteArray(w * h) { i -> val x = i % w; val y = i / w; if (x in 40..80 && y in 20..60) 255.toByte() else 0 }
+        val out = com.example.engine.BackgroundOps.blurBehind(px, w, h, subject, 10f)
+        for (i in listOf(40 * w + 60, 40 * w + 38, 10 * w + 10)) {
+            val p = out[i]
+            assertTrue("background colour only at $i: ${Integer.toHexString(p)}", Color.red(p) < 60 && Color.blue(p) > 170 && Color.alpha(p) == 255)
+        }
+        val r = com.example.engine.BackgroundOps.coverRect(400, 200, 100, 100)
+        assertEquals(100f, r[0], 0.5f); assertEquals(300f, r[2], 0.5f); assertEquals(0f, r[1], 0.5f); assertEquals(200f, r[3], 0.5f)
+    }
+
+    @Test
+    fun `sky is found above a skyline and new skies are drawn`() {
+        val w = 320; val h = 200
+        val rnd = java.util.Random(2)
+        val truth = BooleanArray(w * h)
+        val px = IntArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            val ground = y > 130 + 15 * kotlin.math.sin(x / 35.0) || (x in 190..230 && y > 75)
+            truth[i] = !ground
+            if (!ground) { val t = y / 140.0; Color.rgb((60 + 120 * t).toInt(), (120 + 90 * t).toInt(), (220 + 25 * t).toInt()) }
+            else { val v = rnd.nextInt(50); Color.rgb(80 + v, 100 + v, 50 + v / 2) }
+        }
+        val m = com.example.engine.SkyEngine.skyMask(px, w, h)
+        assertNotNull(m)
+        var inter = 0; var uni = 0
+        for (i in 0 until w * h) { val a = m!![i] > 0.5f; if (a && truth[i]) inter++; if (a || truth[i]) uni++ }
+        assertTrue("IoU ${inter.toFloat() / uni}", inter.toFloat() / uni > 0.95f)
+        val noisy = IntArray(w * h) { Color.rgb(100 + rnd.nextInt(80), 90 + rnd.nextInt(60), 80 + rnd.nextInt(50)) }
+        assertNull("no sky in texture", com.example.engine.SkyEngine.skyMask(noisy, w, h))
+        for (p in com.example.engine.SkyPreset.values()) {
+            val s = com.example.engine.SkyEngine.render(p, 64, 40, 0.7f)
+            assertTrue(p.name, s.size == 64 * 40 && s.all { Color.alpha(it) == 255 })
+        }
+        // Sunset is warmer near the horizon than at the top.
+        val sunset = com.example.engine.SkyEngine.render(com.example.engine.SkyPreset.SUNSET, 64, 40, 1f)
+        assertTrue(Color.red(sunset[38 * 64 + 5]) > Color.red(sunset[1 * 64 + 5]))
+    }
+
+    // ---------------------------------------------------------------- vector shapes
+
+    @Test
+    fun `vector shapes fill their box and draw crisply`() {
+        val kinds = com.example.data.model.ShapeKind.values().filter {
+            it != com.example.data.model.ShapeKind.LINE && it != com.example.data.model.ShapeKind.ARROW && it != com.example.data.model.ShapeKind.PATH && it != com.example.data.model.ShapeKind.HEART
+        }
+        for (k in kinds) {
+            val b = android.graphics.RectF()
+            com.example.engine.ShapeRenderer.outline(com.example.data.model.ShapeConfig(kind = k, width = 200f, height = 100f, sides = 6)).computeBounds(b, true)
+            assertEquals("$k left", 0f, b.left, 0.5f); assertEquals("$k right", 200f, b.right, 0.5f)
+            assertEquals("$k top", 0f, b.top, 0.5f); assertEquals("$k bottom", 100f, b.bottom, 0.5f)
+        }
+        val bmp = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(bmp)
+        com.example.engine.ShapeRenderer.draw(cv, com.example.data.model.ShapeConfig(kind = com.example.data.model.ShapeKind.ELLIPSE, width = 100f, height = 100f, fillColor = Color.RED, strokeEnabled = true, strokeColor = Color.BLUE, strokeWidth = 6f))
+        assertEquals(Color.RED, bmp.getPixel(50, 50))
+        assertEquals(0, Color.alpha(bmp.getPixel(2, 2)))
+        assertTrue("stroke on the edge", Color.blue(bmp.getPixel(50, 1)) > 150)
+        bmp.eraseColor(Color.TRANSPARENT)
+        com.example.engine.ShapeRenderer.draw(cv, com.example.data.model.ShapeConfig(kind = com.example.data.model.ShapeKind.ARROW, width = 100f, height = 100f, lineFlip = true, strokeEnabled = true, strokeColor = Color.GREEN, strokeWidth = 4f))
+        assertTrue("arrow from bottom-left", Color.green(bmp.getPixel(10, 90)) > 150)
+        assertTrue("towards top-right", Color.green(bmp.getPixel(92, 8)) > 150)
+        assertEquals(0, Color.alpha(bmp.getPixel(10, 10)))
+    }
+
+    @Test
+    fun `pen path becomes a shape box and is saved with the project`() {
+        val nodes = listOf(
+            com.example.data.model.PathNode(100f, 100f), com.example.data.model.PathNode(300f, 120f),
+            com.example.data.model.PathNode(200f, 260f)
+        )
+        val (cfg, tl) = com.example.engine.ShapeRenderer.fromPen(nodes, true, com.example.data.model.ShapeConfig())
+        assertEquals(com.example.data.model.ShapeKind.PATH, cfg.kind)
+        assertEquals(100f, tl[0], 0.01f); assertEquals(100f, tl[1], 0.01f)
+        assertEquals(200f, cfg.width, 0.01f); assertEquals(160f, cfg.height, 0.01f)
+        assertEquals(0f, cfg.nodes[0].x, 0.01f); assertEquals(160f, cfg.nodes[2].y, 0.01f)
+        val repo = ProjectRepository(context)
+        val layer = Layer(id = "shape-1", name = "Shape", type = LayerType.SHAPE, shapeConfig = cfg.copy(strokeEnabled = true, strokeWidth = 12f))
+        val proj = Project(id = "shape_proj", name = "s", width = 400, height = 300).apply { layers.add(layer) }
+        runBlocking { assertTrue(repo.saveProject(proj)) }
+        val loaded = runBlocking { repo.getProjectById("shape_proj") }!!.layers.single()
+        assertEquals(LayerType.SHAPE, loaded.type)
+        assertEquals(cfg.copy(strokeEnabled = true, strokeWidth = 12f), loaded.shapeConfig)
+    }
+
     @Test
     fun `grain adds a fixed pattern that scales with the image`() {
         fun grained(size: Int): IntArray {

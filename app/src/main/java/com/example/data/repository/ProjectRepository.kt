@@ -286,6 +286,7 @@ class ProjectRepository(private val context: Context) {
                             put("shadowEnabled", layer.textConfig.shadowEnabled)
                         }
                         put("textConfig", textObj)
+                        if (layer.type == LayerType.SHAPE) put("shapeConfig", shapeToJson(layer.shapeConfig))
 
                         // Save bitmap if present (using dirty flag, transactional save & WebP format)
                         layer.bitmap?.let { bmp ->
@@ -1062,6 +1063,7 @@ class ProjectRepository(private val context: Context) {
                         o.keys().asSequence().associateWith { k -> o.optString(k) }.ifEmpty { null }
                     },
                     textConfig = textCfg,
+                    shapeConfig = layerObj.optJSONObject("shapeConfig")?.let { shapeFromJson(it) } ?: com.example.data.model.ShapeConfig(),
                     adjustments = colorAdjustments,
                     isBitmapDirty = false,
                     sourceAssetPath = layerObj.optString("sourceAssetPath", null.toString()).takeIf { it != "null" && it.isNotEmpty() },
@@ -1158,6 +1160,51 @@ class ProjectRepository(private val context: Context) {
         }
 
         return proj
+    }
+
+    private fun shapeToJson(c: com.example.data.model.ShapeConfig): JSONObject = JSONObject().apply {
+        put("kind", c.kind.name)
+        put("width", c.width.toDouble()); put("height", c.height.toDouble())
+        put("fillEnabled", c.fillEnabled); put("fillColor", c.fillColor)
+        put("strokeEnabled", c.strokeEnabled); put("strokeColor", c.strokeColor); put("strokeWidth", c.strokeWidth.toDouble())
+        put("cornerRadius", c.cornerRadius.toDouble()); put("sides", c.sides); put("innerRatio", c.innerRatio.toDouble())
+        put("lineFlip", c.lineFlip); put("closed", c.closed)
+        put("nodes", JSONArray().apply {
+            c.nodes.forEach { n ->
+                put(JSONArray().apply {
+                    put(n.x.toDouble()); put(n.y.toDouble()); put(n.inX.toDouble()); put(n.inY.toDouble()); put(n.outX.toDouble()); put(n.outY.toDouble())
+                })
+            }
+        })
+    }
+
+    private fun shapeFromJson(o: JSONObject): com.example.data.model.ShapeConfig {
+        val d = com.example.data.model.ShapeConfig()
+        val arr = o.optJSONArray("nodes")
+        val nodes = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
+            val a = arr.optJSONArray(i) ?: return@mapNotNull null
+            if (a.length() < 6) return@mapNotNull null
+            com.example.data.model.PathNode(
+                a.optDouble(0).toFloat(), a.optDouble(1).toFloat(), a.optDouble(2).toFloat(),
+                a.optDouble(3).toFloat(), a.optDouble(4).toFloat(), a.optDouble(5).toFloat()
+            )
+        }
+        return com.example.data.model.ShapeConfig(
+            kind = safeValueOf(o.optString("kind", ""), d.kind),
+            width = o.optDouble("width", d.width.toDouble()).toFloat(),
+            height = o.optDouble("height", d.height.toDouble()).toFloat(),
+            fillEnabled = o.optBoolean("fillEnabled", d.fillEnabled),
+            fillColor = o.optInt("fillColor", d.fillColor),
+            strokeEnabled = o.optBoolean("strokeEnabled", d.strokeEnabled),
+            strokeColor = o.optInt("strokeColor", d.strokeColor),
+            strokeWidth = o.optDouble("strokeWidth", d.strokeWidth.toDouble()).toFloat(),
+            cornerRadius = o.optDouble("cornerRadius", d.cornerRadius.toDouble()).toFloat(),
+            sides = o.optInt("sides", d.sides),
+            innerRatio = o.optDouble("innerRatio", d.innerRatio.toDouble()).toFloat(),
+            lineFlip = o.optBoolean("lineFlip", d.lineFlip),
+            nodes = nodes,
+            closed = o.optBoolean("closed", d.closed)
+        )
     }
 }
 

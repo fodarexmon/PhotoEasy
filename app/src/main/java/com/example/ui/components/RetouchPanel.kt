@@ -47,6 +47,7 @@ private fun retouchIcon(t: RetouchTool): ImageVector = when (t) {
     RetouchTool.CLONE -> Icons.Default.ContentCopy
     RetouchTool.PATCH -> Icons.Default.Healing
     RetouchTool.FILL -> Icons.Default.FormatColorFill
+    RetouchTool.RED_EYE -> Icons.Default.RemoveRedEye
 }
 
 private fun retouchLabel(t: RetouchTool): Int = when (t) {
@@ -61,6 +62,7 @@ private fun retouchLabel(t: RetouchTool): Int = when (t) {
     RetouchTool.CLONE -> R.string.retouch_clone
     RetouchTool.PATCH -> R.string.retouch_patch
     RetouchTool.FILL -> R.string.retouch_fill
+    RetouchTool.RED_EYE -> R.string.retouch_red_eye
 }
 
 /** Options of the Tools tab (Photoshop's Blur, Sharpen, Smudge, Dodge, Burn, Clone Stamp, Patch, Paint Bucket). */
@@ -261,11 +263,13 @@ fun RetouchPanel(
                 Switch(checked = brush.fillAntiAlias, onCheckedChange = { onBrushChange(brush.copy(fillAntiAlias = it)) })
             }
         } else {
+            if (tool == RetouchTool.RED_EYE) Text(stringResource(R.string.red_eye_info), color = Color.LightGray, fontSize = 12.sp)
             RSlider(R.string.retouch_size, sizeDp, 4f..400f, "${sizeDp.roundToInt()} dp", onSizeChange)
             RSlider(R.string.retouch_hardness, brush.hardness * 100f, 0f..100f, "${(brush.hardness * 100).roundToInt()}%") { onBrushChange(brush.copy(hardness = it / 100f)) }
             val strengthLabel = when (tool) {
                 RetouchTool.DODGE, RetouchTool.BURN -> R.string.retouch_exposure
                 RetouchTool.CLONE -> R.string.retouch_opacity
+                RetouchTool.RED_EYE -> R.string.red_eye_darken
                 else -> R.string.retouch_strength
             }
             RSlider(strengthLabel, brush.strength * 100f, 1f..100f, "${(brush.strength * 100).roundToInt()}%") { onBrushChange(brush.copy(strength = it / 100f)) }

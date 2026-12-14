@@ -15,7 +15,8 @@ enum class ProFilterType(val displayNameResId: Int) {
     RADIAL_BLUR(R.string.effect_radial_blur),
     LENS_BLUR(R.string.effect_lens_blur),
     TILT_SHIFT(R.string.effect_tilt_shift),
-    HIGH_PASS(R.string.effect_high_pass);
+    HIGH_PASS(R.string.effect_high_pass),
+    LENS_CORRECTION(R.string.effect_lens_correction);
 
     val resId: Int get() = displayNameResId
 }
@@ -346,8 +347,46 @@ enum class LayerType {
      * its id, kept directly below it in the list. Drawn as one unit with its own opacity, blend
      * mode, mask and visibility.
      */
-    GROUP
+    GROUP,
+    /** A vector shape ([ShapeConfig]): drawn from its outline at any size, never pixelated. */
+    SHAPE
 }
+
+/** Kinds of vector shapes; [PATH] is a free outline drawn with the Pen. */
+enum class ShapeKind { RECTANGLE, ROUNDED_RECT, ELLIPSE, POLYGON, STAR, LINE, ARROW, HEART, PATH }
+
+/** A Pen anchor with its Bézier handles (incoming and outgoing), in the shape's box units. */
+data class PathNode(
+    val x: Float, val y: Float,
+    val inX: Float = x, val inY: Float = y,
+    val outX: Float = x, val outY: Float = y
+)
+
+/**
+ * A vector shape inside a [width]×[height] box (document pixels, before the layer's own scale
+ * and rotation). Lines and arrows run from the box's top-left to bottom-right corner, or from
+ * bottom-left to top-right when [lineFlip].
+ */
+data class ShapeConfig(
+    val kind: ShapeKind = ShapeKind.RECTANGLE,
+    val width: Float = 300f,
+    val height: Float = 200f,
+    val fillEnabled: Boolean = true,
+    val fillColor: Int = 0xFF6366F1.toInt(),
+    val strokeEnabled: Boolean = false,
+    val strokeColor: Int = 0xFFFFFFFF.toInt(),
+    /** Document pixels. */
+    val strokeWidth: Float = 8f,
+    /** Rounded rectangle: corner radius as a fraction (0..1) of half the shorter side. */
+    val cornerRadius: Float = 0.25f,
+    /** Polygon sides / star points. */
+    val sides: Int = 5,
+    /** Star: inner radius as a fraction of the outer one. */
+    val innerRatio: Float = 0.45f,
+    val lineFlip: Boolean = false,
+    val nodes: List<PathNode> = emptyList(),
+    val closed: Boolean = true
+)
 
 /** Direction of a layer-mask gradient (revealed -> hidden). */
 enum class MaskGradient { TOP_TO_BOTTOM, BOTTOM_TO_TOP, LEFT_TO_RIGHT, RIGHT_TO_LEFT, RADIAL }
@@ -641,6 +680,7 @@ data class Layer(
     var scaleY: Float = 1.0f,
     var rotation: Float = 0f,
     var textConfig: TextLayerConfig = TextLayerConfig(),
+    var shapeConfig: ShapeConfig = ShapeConfig(),
     var colorFillHex: Int = 0xFF10111A.toInt(),
     var filter: FilterType = FilterType.NONE,
     var filterIntensity: Float = 1.0f,

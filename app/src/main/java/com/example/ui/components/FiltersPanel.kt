@@ -975,6 +975,25 @@ fun ProEffectControls(effect: ProFilterType, params: com.example.engine.ProEffec
         ProFilterType.HIGH_PASS -> {
             ProEffectSlider(stringResource(R.string.effect_radius), p.p1, 0.3f..50f, "px") { v -> upd { it.copy(p1 = v) } }
         }
+        ProFilterType.LENS_CORRECTION -> {
+            Text(stringResource(R.string.lens_geometry), color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            ProEffectSlider(stringResource(R.string.lens_distortion), p.p1, -100f..100f, "", step = 1f) { v -> upd { it.copy(p1 = v) } }
+            FilterChip(
+                selected = p.mode == 1,
+                onClick = { upd { it.copy(mode = if (it.mode == 1) 0 else 1) } },
+                label = { Text(stringResource(R.string.lens_auto_scale), fontSize = 12.sp) },
+                modifier = Modifier.padding(horizontal = 4.dp).heightIn(min = 38.dp).testTag("chip_lens_auto_scale")
+            )
+            Text(stringResource(R.string.lens_chromatic), color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            ProEffectSlider(stringResource(R.string.lens_red_cyan), p.p2, -100f..100f, "", step = 1f) { v -> upd { it.copy(p2 = v) } }
+            ProEffectSlider(stringResource(R.string.lens_blue_yellow), p.p3, -100f..100f, "", step = 1f) { v -> upd { it.copy(p3 = v) } }
+            ProEffectSlider(stringResource(R.string.lens_purple_fringe), p.p4, 0f..100f, "", step = 1f) { v -> upd { it.copy(p4 = v) } }
+            ProEffectSlider(stringResource(R.string.lens_green_fringe), p.p5, 0f..100f, "", step = 1f) { v -> upd { it.copy(p5 = v) } }
+            ProEffectSlider(stringResource(R.string.lens_fringe_width), p.p6, 1f..12f, "px", step = 1f) { v -> upd { it.copy(p6 = v) } }
+            Text(stringResource(R.string.lens_vignette_group), color = Color.LightGray, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            ProEffectSlider(stringResource(R.string.lens_vignette), p.p7, -100f..100f, "", step = 1f) { v -> upd { it.copy(p7 = v) } }
+            ProEffectSlider(stringResource(R.string.lens_midpoint), p.p8, 0f..100f, "", step = 1f) { v -> upd { it.copy(p8 = v) } }
+        }
     }
     // Every effect can be faded into the original.
     ProEffectSlider(stringResource(R.string.effect_fade), p.fade, 0f..100f, "%", step = 1f) { v -> upd { it.copy(fade = v) } }

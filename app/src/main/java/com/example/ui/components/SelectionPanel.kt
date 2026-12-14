@@ -12,6 +12,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ExpandMore
@@ -77,6 +79,8 @@ fun SelectionPanel(
     onUndoSelection: () -> Unit,
     onRedoSelection: () -> Unit,
     onSelectSubject: () -> Unit = {},
+    onRemoveBackground: () -> Unit = {},
+    onReplaceSky: () -> Unit = {},
     onOpenRefineEdgeDialog: () -> Unit = {},
     isMagneticSnap: Boolean = false,
     onToggleMagneticSnap: () -> Unit = {},
@@ -138,6 +142,31 @@ fun SelectionPanel(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
+            }
+        }
+
+        // One tap: subject kept, background removed / replaced; or a new sky.
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onRemoveBackground,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("btn_remove_background")
+            ) {
+                Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.remove_bg_button), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+                onClick = onReplaceSky,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("btn_replace_sky")
+            ) {
+                Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.sky_replace_button), fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
         }
 
