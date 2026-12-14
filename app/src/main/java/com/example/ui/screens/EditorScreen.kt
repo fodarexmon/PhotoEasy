@@ -5,6 +5,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.PointF
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Healing
 import androidx.compose.material.icons.filled.Edit
