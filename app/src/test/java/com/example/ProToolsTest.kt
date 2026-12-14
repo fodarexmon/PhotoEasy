@@ -970,7 +970,7 @@ class ProToolsTest {
         assertTrue("steps smaller: $before -> $after", after < before * 0.6f)
         val img = Bitmap.createBitmap(100, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
         val framed = com.example.engine.ExportDecor.frame(img, com.example.engine.ExportFrame.POLAROID, 5f)
-        assertEquals(110, framed.width); assertEquals(105, framed.height)
+        assertEquals(108, framed.width); assertEquals(100, framed.height) // 4 px frame (5% of 80), polaroid bottom 4×
         assertEquals(Color.WHITE, framed.getPixel(1, 1)); assertEquals(Color.RED, framed.getPixel(50, 40))
         val marked = img.copy(Bitmap.Config.ARGB_8888, true)
         com.example.engine.ExportDecor.watermark(marked, "PhotoEasy", com.example.engine.WatermarkPosition.CENTER, 15f, 1f)
